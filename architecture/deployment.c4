@@ -1,0 +1,265 @@
+// =====================================================================
+// Deployment: production with disaster recovery (money path only).
+// Assumptions:
+//   * Two data centres inside Egypt (data residency, CBE). No public cloud
+//     for customer data until residency rules are confirmed.
+//   * Primary active, DR warm standby. PostgreSQL synchronous replication
+//     for the Ledger (RPO 0) and asynchronous for other services; Kafka
+//     mirrored with MirrorMaker 2.
+//   * Other services follow the same pattern as the ones shown.
+//   * Analytics (ADR-0011): ClickHouse and MinIO replicate asynchronously
+//     to DR; anything lost is rebuilt by replay from the raw event archive.
+// =====================================================================
+
+deployment {
+
+  environment prod 'Production' {
+
+    site primary 'Primary Data Centre (Egypt)' {
+
+      zone dmz 'DMZ' {
+        waf = instanceOf bank.channels.waf
+        gateway = instanceOf bank.channels.apiGateway
+        // CDN origin: accepts only WAF-forwarded requests (ADR-0012)
+        staticOrigin = instanceOf bank.channels.staticOrigin
+      }
+
+      cluster apps 'Application cluster (Kubernetes / OpenShift, Istio mTLS STRICT, default-deny network policies)' {
+        iam = instanceOf bank.channels.iam
+        payments = instanceOf bank.core.paymentsSvc
+        ledger = instanceOf bank.core.ledgerSvc
+        limits = instanceOf bank.risk.limitsSvc
+        fraud = instanceOf bank.risk.fraudSvc
+        switchAcl = instanceOf bank.platform.paymentSwitchAcl
+        customer = instanceOf bank.core.customerSvc
+        // Data & Analytics workloads (ADR-0011): own namespace and quotas
+        ingest = instanceOf bank.data.ingestSvc
+        transform = instanceOf bank.data.transformSvc
+        bi = instanceOf bank.data.biPortal
+      }
+
+      // Customer data: 4 shard clusters + 1 directory cluster (ADR-0005).
+      // Each shard is a Patroni cluster: primary + sync replica on site, async replica at DR.
+      zone customerData 'Customer data tier' {
+        vm shard1 'Shard 1 · buckets 0-63 (Patroni: primary + sync replica)' {
+          db = instanceOf bank.core.customerDb
+        }
+        vm shard2 'Shard 2 · buckets 64-127 (Patroni: primary + sync replica)' {
+          db = instanceOf bank.core.customerDb
+        }
+        vm shard3 'Shard 3 · buckets 128-191 (Patroni: primary + sync replica)' {
+          db = instanceOf bank.core.customerDb
+        }
+        vm shard4 'Shard 4 · buckets 192-255 (Patroni: primary + sync replica)' {
+          db = instanceOf bank.core.customerDb
+        }
+        vm directory 'Directory cluster (Patroni: primary + sync replica)' {
+          db = instanceOf bank.core.customerDirectoryDb
+        }
+      }
+
+      vm data 'Data tier (dedicated VMs)' {
+        ledgerDb = instanceOf bank.core.ledgerDb
+        paymentsDb = instanceOf bank.core.paymentsDb
+        kafka = instanceOf bank.platform.eventBus
+      }
+
+      // Analytics zone: holds pseudonymised PII; own firewall rules, reachable only from the Data & Analytics
+      // namespace and the management zone. Dedicated VMs, apart from the money path (ADR-0011).
+      zone analytics 'Analytics zone (dedicated VMs: ClickHouse shards x replicas + Keeper, MinIO erasure-coded)' {
+        warehouse = instanceOf bank.data.analyticsWarehouse
+        rawArchive = instanceOf bank.data.rawEventArchive
+      }
+
+      zone secure 'HSM zone' {
+        hsm = instanceOf bank.platform.hsm
+      }
+
+      // PCI DSS cardholder data environment: segmented, own firewall rules (ADR-0007)
+      zone cde 'Cardholder Data Environment (PCI DSS)' {
+        cardVault = instanceOf bank.core.cardVault
+        cardVaultDb = instanceOf bank.core.cardVaultDb
+        cardSwitchAcl = instanceOf bank.platform.cardSwitchAcl
+      }
+
+      // Management zone: reachable only from the corporate admin network (ADR-0006)
+      zone mgmt 'Management zone' {
+        vault = instanceOf bank.platform.secretsVault
+        pam = instanceOf bank.platform.pam
+        siem = instanceOf bank.platform.siem
+        dam = instanceOf bank.platform.dbActivityMonitor
+      }
+
+      // SWIFT secure zone: dedicated hosts and jump server (SWIFT CSCF). DR has a standby copy (not drawn).
+      zone swift 'SWIFT secure zone (CSCF)' {
+        swiftGateway = instanceOf bank.platform.swiftGateway
+      }
+    }
+
+    // Isolated recovery copy: separate network, admins and credentials (ADR-0010)
+    site vault 'Cyber Recovery Vault (isolated network, Egypt)' {
+      backupVault = instanceOf bank.platform.backupVault
+    }
+
+    site dr 'DR Data Centre (Egypt, separate region)' {
+
+      zone dmz 'DMZ' {
+        waf = instanceOf bank.channels.waf
+        gateway = instanceOf bank.channels.apiGateway
+        staticOrigin = instanceOf bank.channels.staticOrigin
+      }
+
+      cluster apps 'Application cluster (scaled down, warm standby)' {
+        iam = instanceOf bank.channels.iam
+        payments = instanceOf bank.core.paymentsSvc
+        ledger = instanceOf bank.core.ledgerSvc
+        limits = instanceOf bank.risk.limitsSvc
+        fraud = instanceOf bank.risk.fraudSvc
+        switchAcl = instanceOf bank.platform.paymentSwitchAcl
+      }
+
+      vm data 'Data tier (standby replicas)' {
+        ledgerDb = instanceOf bank.core.ledgerDb
+        paymentsDb = instanceOf bank.core.paymentsDb
+        kafka = instanceOf bank.platform.eventBus
+      }
+
+      vm analytics 'Analytics tier (async replicas)' {
+        warehouse = instanceOf bank.data.analyticsWarehouse
+        rawArchive = instanceOf bank.data.rawEventArchive
+      }
+
+      zone secure 'HSM zone' {
+        hsm = instanceOf bank.platform.hsm
+      }
+    }
+  }
+
+  // ---- Replication between sites ----------------------------------------
+  prod.primary.data.ledgerDb -> prod.dr.data.ledgerDb 'Synchronous streaming replication (RPO 0)' {
+    technology 'PostgreSQL replication'
+  }
+  prod.primary.data.paymentsDb -> prod.dr.data.paymentsDb 'Asynchronous streaming replication' {
+    technology 'PostgreSQL replication'
+  }
+  prod.primary.data.kafka -> prod.dr.data.kafka 'Mirrors topics and consumer offsets' {
+    technology 'MirrorMaker 2'
+  }
+  prod.primary.secure.hsm -> prod.dr.secure.hsm 'Key synchronisation' {
+    technology 'Vendor key-sync'
+  }
+  prod.primary.analytics.warehouse -> prod.dr.analytics.warehouse 'Asynchronous replication (RPO 15 min or less)' {
+    technology 'ClickHouse replicated tables'
+  }
+  prod.primary.analytics.rawArchive -> prod.dr.analytics.rawArchive 'Asynchronous site replication, Object Lock kept' {
+    technology 'MinIO site replication'
+  }
+}
+
+views 'Deployment' {
+
+  deployment view production {
+    title 'Production with DR (money path)'
+    description 'Two Egyptian data centres, primary active / DR warm standby. Ledger replication is synchronous (RPO 0).'
+
+    include prod.**
+    // Customer sharding has its own view below
+    exclude
+      prod.primary.apps.customer,
+    // Analytics has its own view below
+      prod.primary.apps.ingest,
+      prod.primary.apps.transform,
+      prod.primary.apps.bi,
+      prod.primary.analytics,
+      prod.primary.analytics.**,
+      prod.dr.analytics,
+      prod.dr.analytics.**,
+      prod.primary.customerData,
+      prod.primary.customerData.**,
+    // Security zones have their own view below
+      prod.primary.cde,
+      prod.primary.cde.**,
+      prod.primary.mgmt,
+      prod.primary.mgmt.**,
+      prod.primary.swift,
+      prod.primary.swift.**,
+      prod.vault,
+      prod.vault.**
+
+    autoLayout LeftRight
+  }
+
+  deployment view customerShards {
+    title 'Customer Database shards (primary site)'
+    description '
+      256 logical buckets over 4 PostgreSQL shard clusters (64 buckets each) plus an unsharded directory cluster.
+      The Customer service holds one connection pool per shard. Each cluster replicates asynchronously to the
+      DR site (not drawn). Adding shards moves buckets; see ADR-0005.
+    '
+
+    include
+      prod.primary.apps.customer,
+      prod.primary.customerData,
+      prod.primary.customerData.**
+
+    autoLayout TopBottom
+  }
+
+  deployment view analyticsTier {
+    title 'Analytics tier with DR (ADR-0011)'
+    description '
+      Data & Analytics workloads run in their own namespace of the application cluster; ClickHouse and MinIO run on
+      dedicated VMs, apart from the money path. Replication to DR is asynchronous: anything lost is rebuilt by
+      replaying the raw event archive.
+    '
+
+    include
+      prod.primary.data.kafka,
+      prod.primary.apps,
+      prod.primary.apps.ingest,
+      prod.primary.apps.transform,
+      prod.primary.apps.bi,
+      prod.primary.analytics,
+      prod.primary.analytics.**,
+      prod.dr.analytics,
+      prod.dr.analytics.**
+    // Hide edges rolled up to the cluster frame (DR replicas are fed by replication only)
+    exclude
+      prod.primary.data.kafka -> prod.primary.apps,
+      prod.primary.apps -> prod.primary.data.kafka,
+      prod.primary.apps -> prod.dr.analytics.**
+
+    autoLayout LeftRight
+  }
+
+  deployment view securityZones {
+    title 'Network trust zones (primary site)'
+    description '
+      Internet -> DMZ (WAF, API gateway) -> application cluster (Istio mTLS, default-deny) -> data tiers.
+      The PCI DSS cardholder data environment and the management zone are separate segments with their own firewall rules;
+      the HSM sits in its own zone; the analytics zone holds pseudonymised PII (ADR-0011). Only the WAF is internet-facing. See SECURITY.md.
+    '
+
+    include
+      prod.primary.dmz,
+      prod.primary.dmz.**,
+      prod.primary.apps,
+      prod.primary.apps.payments,
+      prod.primary.apps.ledger,
+      prod.primary.apps.iam,
+      prod.primary.cde,
+      prod.primary.cde.**,
+      prod.primary.mgmt,
+      prod.primary.mgmt.**,
+      prod.primary.secure,
+      prod.primary.secure.**,
+      prod.primary.swift,
+      prod.primary.swift.**,
+      prod.primary.analytics,
+      prod.primary.analytics.**,
+      prod.vault,
+      prod.vault.**
+
+    autoLayout TopBottom
+  }
+}

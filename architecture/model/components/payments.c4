@@ -1,0 +1,98 @@
+// =====================================================================
+// Payments Service: components (C4 Level 3)
+// R2 Idempotency-Key from the channel is stored in the Payments database.
+// R5 The multi-service flow is an orchestrated saga; state and outbox rows
+//    are written in the same local transaction.
+// R6 Limits and fraud are checked synchronously before any posting.
+// R7 Switches are reached only through the Payment Switch Adapter (ACL).
+// =====================================================================
+
+model {
+
+  extend bank.core.paymentsSvc {
+
+    paymentApi = component 'Payment API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Accepts transfer requests with an Idempotency-Key header; returns 202 and a payment ID.'
+    }
+
+    idempotencyGuard = component 'Idempotency Guard' {
+      technology '[Component: Java, idempotency table]'
+      description 'Replays the stored response for a repeated key; rejects a reused key with a different body.'
+    }
+
+    paymentSaga = component 'Payment Saga Orchestrator' {
+      technology '[Component: Java state machine, persisted]'
+      description 'Validate -> reserve limit -> score -> ledger hold -> send to switch -> post / release. Compensates on failure or timeout.'
+    }
+
+    riskClient = component 'Pre-posting Risk Client' {
+      technology '[Component: gRPC clients, Resilience4j]'
+      description 'Calls Limits and Fraud with strict timeouts. Fails closed: no decision means no posting.'
+    }
+
+    schemeRouter = component 'Scheme Router' {
+      technology '[Component: Java rules]'
+      description 'Chooses internal book transfer, InstaPay, ACH, RTGS or SWIFT by amount, currency, cut-off and beneficiary bank.'
+    }
+
+    inboundHandler = component 'Inbound Payment Handler' {
+      technology '[Component: gRPC endpoint]'
+      description 'Receives inbound credits and switch status updates; resumes or starts sagas idempotently by switch reference.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order.'
+    }
+  }
+
+  // ---- Inside Payments -------------------------------------------------------
+  bank.core.paymentsSvc.paymentApi -> bank.core.paymentsSvc.idempotencyGuard 'Checks Idempotency-Key' {
+    technology 'in-process'
+  }
+  bank.core.paymentsSvc.idempotencyGuard -> bank.core.paymentsDb 'Reads / inserts idempotency records' {
+    technology 'JDBC'
+  }
+  bank.core.paymentsSvc.idempotencyGuard -> bank.core.paymentsSvc.paymentSaga 'Starts saga for new requests' {
+    technology 'in-process'
+  }
+  bank.core.paymentsSvc.paymentSaga -> bank.core.paymentsDb 'Persists saga state and outbox row (one transaction)' {
+    technology 'JDBC'
+  }
+  bank.core.paymentsSvc.paymentSaga -> bank.core.paymentsSvc.riskClient 'Requests limit reservation and fraud score' {
+    technology 'in-process'
+  }
+  bank.core.paymentsSvc.paymentSaga -> bank.core.paymentsSvc.schemeRouter 'Routes external legs' {
+    technology 'in-process'
+  }
+  bank.core.paymentsSvc.inboundHandler -> bank.core.paymentsSvc.paymentSaga 'Resumes / starts saga' {
+    technology 'in-process'
+  }
+  bank.core.paymentsSvc.outboxRelay -> bank.core.paymentsDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+
+  // ---- Outbound dependencies --------------------------------------------------
+  bank.core.paymentsSvc.paymentSaga -> bank.core.accountsSvc 'Validates debtor / creditor account status' {
+    technology 'gRPC'
+  }
+  bank.core.paymentsSvc.riskClient -> bank.risk.limitsSvc 'Reserves limit usage (sync, before posting)' {
+    technology 'gRPC'
+  }
+  bank.core.paymentsSvc.riskClient -> bank.risk.fraudSvc 'Scores payment (sync, before posting)' {
+    technology 'gRPC'
+  }
+  bank.core.paymentsSvc.paymentSaga -> bank.core.ledgerSvc.postingApi 'Holds, posts and reverses entries (idempotent)' {
+    technology 'gRPC'
+  }
+  bank.core.paymentsSvc.schemeRouter -> bank.platform.paymentSwitchAcl 'Sends outbound payments' {
+    technology 'gRPC'
+  }
+  bank.platform.paymentSwitchAcl -> bank.core.paymentsSvc.inboundHandler 'Delivers inbound credits and status updates' {
+    technology 'gRPC'
+  }
+  bank.core.paymentsSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes PaymentInitiated, PaymentCompleted, PaymentFailed' {
+    technology 'Kafka (idempotent producer)'
+  }
+}

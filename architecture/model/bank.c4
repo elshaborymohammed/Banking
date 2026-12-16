@@ -1,0 +1,40 @@
+// =====================================================================
+// The Banking Platform (C4 Level 1 system) and its domain boundaries.
+// Containers are added per domain in the files under /model/domains.
+// =====================================================================
+
+model {
+
+  bank = system 'Banking Platform' {
+    technology '[Software System]'
+    description 'Retail digital bank: onboarding, accounts, double-entry ledger, payments, cards, lending, risk and compliance, analytics.'
+
+    channels = domain 'Channels & Edge' {
+      technology '[Domain boundary]'
+      description 'Customer and staff channels, API gateway, identity and access.'
+    }
+    core = domain 'Core Banking' {
+      technology '[Domain boundary]'
+      description 'Customer & KYC, Accounts, Ledger, Payments, Cards, Lending, Product catalog.'
+    }
+    risk = domain 'Risk & Compliance' {
+      technology '[Domain boundary]'
+      description 'Fraud & AML, limits engine, audit trail, regulatory reporting.'
+    }
+    supporting = domain 'Supporting Services' {
+      technology '[Domain boundary]'
+      description 'Notifications, documents, workflow, reconciliation, end-of-day batch, GL.'
+    }
+    platform = domain 'Platform' {
+      technology '[Domain boundary]'
+      description 'Kafka event bus, anti-corruption layers, HSM, observability.'
+    }
+    data = domain 'Data & Analytics' {
+      technology '[Domain boundary]'
+      description 'Event-fed analytics warehouse, raw event archive, transformations, BI and MIS (ADR-0011).'
+    }
+  }
+
+  // Context-level relationships are not declared here: LikeC4 derives them
+  // by aggregating the container-level relationships in /model/domains.
+}

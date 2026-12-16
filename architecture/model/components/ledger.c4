@@ -1,0 +1,88 @@
+// =====================================================================
+// Ledger Service: components (C4 Level 3)
+// R1 only writer of money; double-entry, append-only, immutable.
+// R2 idempotency key stored in the Ledger database.
+// R3 strong consistency: journal, balance snapshot, idempotency record and
+//    outbox row are written in ONE ACID transaction.
+// =====================================================================
+
+model {
+
+  extend bank.core.ledgerSvc {
+
+    postingApi = component 'Posting API' {
+      technology '[Component: gRPC endpoint]'
+      description 'PostTransaction(idempotencyKey, businessDate, legs[]). Holds, postings and reversals. No updates or deletes exist.'
+    }
+
+    queryApi = component 'Account & Balance Query API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Opens ledger accounts; returns available / ledger balance and statement lines.'
+    }
+
+    idempotencyGuard = component 'Idempotency Guard' {
+      technology '[Component: Java, idempotency table]'
+      description 'Returns the stored result for a repeated key; rejects a reused key with a different payload.'
+    }
+
+    postingEngine = component 'Posting Engine' {
+      technology '[Component: Java domain model]'
+      description 'Validates sum(debits) = sum(credits) per currency, account state and funds; appends journal entry and postings.'
+    }
+
+    balanceProjector = component 'Balance Projector' {
+      technology '[Component: Java]'
+      description 'Updates balance snapshots in the same transaction (row lock per account, ordered to avoid deadlocks).'
+    }
+
+    businessDate = component 'Business Date Controller' {
+      technology '[Component: Java]'
+      description 'Opens and closes business dates; postings after cut-off go to the next date.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Reads committed outbox rows in order and publishes them to Kafka; marks rows sent.'
+    }
+  }
+
+  // ---- Inside the Ledger --------------------------------------------------
+  bank.core.ledgerSvc.postingApi -> bank.core.ledgerSvc.idempotencyGuard 'Checks idempotency key' {
+    technology 'in-process'
+  }
+  bank.core.ledgerSvc.idempotencyGuard -> bank.core.ledgerSvc.postingEngine 'Passes new requests' {
+    technology 'in-process'
+  }
+  bank.core.ledgerSvc.idempotencyGuard -> bank.core.ledgerDb 'Reads / inserts idempotency records' {
+    technology 'JDBC'
+  }
+  bank.core.ledgerSvc.postingEngine -> bank.core.ledgerSvc.businessDate 'Resolves the open business date' {
+    technology 'in-process'
+  }
+  bank.core.ledgerSvc.postingEngine -> bank.core.ledgerSvc.balanceProjector 'Applies postings to balances' {
+    technology 'in-process'
+  }
+  bank.core.ledgerSvc.postingEngine -> bank.core.ledgerDb 'Appends journal, postings and outbox row (one transaction)' {
+    technology 'JDBC, SERIALIZABLE'
+  }
+  bank.core.ledgerSvc.balanceProjector -> bank.core.ledgerDb 'Updates balance snapshots' {
+    technology 'JDBC, SELECT ... FOR UPDATE'
+  }
+  bank.core.ledgerSvc.queryApi -> bank.core.ledgerDb 'Reads balances and statement lines' {
+    technology 'JDBC (read replica for statements)'
+  }
+  bank.core.ledgerSvc.businessDate -> bank.core.ledgerDb 'Stores business calendar state' {
+    technology 'JDBC'
+  }
+  bank.core.ledgerSvc.outboxRelay -> bank.core.ledgerDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+  bank.core.ledgerSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes PostingCommitted, PostingReversed' {
+    technology 'Kafka (idempotent producer)'
+  }
+
+  // ---- Callers -------------------------------------------------------------
+  bank.supporting.eodBatch -> bank.core.ledgerSvc.businessDate 'Closes the business date' {
+    technology 'gRPC'
+  }
+}

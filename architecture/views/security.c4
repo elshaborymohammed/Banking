@@ -1,0 +1,105 @@
+// =====================================================================
+// Security views. See /architecture/doc/SECURITY.md.
+// One level per view: three L2 container views; trust zones are a
+// deployment view (deployment.c4).
+// =====================================================================
+
+views 'Security' {
+
+  view securityEdge {
+    title 'Edge & customer authentication'
+    description '
+      Internet traffic reaches the bank only through the WAF. Login binds the device and checks app integrity;
+      payments need step-up authentication on the bound device (ADR-0008). Back-office is not internet-exposed.
+    '
+
+    include
+      customer,
+      bank.channels.mobileApp,
+      bank.channels.webApp,
+      bank.channels.waf,
+      bank.channels.apiGateway,
+      bank.channels.iam,
+      bank.channels.iamDb,
+      bank.channels.staticOrigin,
+      cdn,
+      deviceAttestation,
+      bank.platform.siem
+
+    autoLayout TopBottom
+  }
+
+  view securityOperations {
+    title 'Secrets, privileged access & security monitoring'
+    description '
+      No static secrets: services get short-lived credentials and mTLS certificates from Vault, rooted in the HSM (ADR-0006).
+      Humans reach production only through PAM. All security events converge in the SIEM, watched by the SOC.
+    '
+
+    include
+      opsStaff,
+      socAnalyst,
+      bank.platform.pam,
+      bank.platform.siem,
+      bank.platform.secretsVault,
+      bank.platform.hsm,
+      bank.platform.observability,
+      bank.risk.auditSvc,
+      corporateDirectory,
+      bank.core
+
+    exclude
+      bank.core -> bank.platform.hsm,
+      bank.platform.hsm -> bank.core,
+      bank.core -> bank.platform.observability,
+      bank.core -> bank.risk.auditSvc
+
+    autoLayout TopBottom
+  }
+
+  view securityCde {
+    title 'PCI DSS cardholder data environment'
+    description '
+      Clear PANs exist only in the Card Tokenization Vault and in transit through the Card Switch Adapter.
+      Cards Service and everything else hold tokens, which keeps them out of PCI DSS scope (ADR-0007).
+    '
+
+    include
+      cardSchemes,
+      bank.platform.cardSwitchAcl,
+      bank.core.cardVault,
+      bank.core.cardVaultDb,
+      bank.platform.hsm,
+      bank.core.cardsSvc,
+      bank.core.cardsDb
+
+    style bank.core.cardVault, bank.core.cardVaultDb, bank.platform.cardSwitchAcl {
+      color red
+    }
+
+    autoLayout TopBottom
+  }
+
+  view securityIntegrity {
+    title 'Data integrity & cyber recovery'
+    description '
+      The Ledger seals its journal in HSM-signed hash-chain blocks, archived to WORM through Audit (ADR-0009),
+      so any change to a posting is detectable. DAM watches every query on sensitive databases. The cyber recovery
+      vault pulls immutable backups over a one-way link that production admins cannot reach (ADR-0010).
+    '
+
+    include
+      bank.core.ledgerSvc,
+      bank.core.ledgerDb,
+      bank.platform.hsm,
+      bank.platform.eventBus,
+      bank.risk.auditSvc,
+      bank.risk.auditArchive,
+      bank.platform.dbActivityMonitor,
+      bank.platform.backupVault,
+      bank.platform.siem,
+      socAnalyst
+
+    autoLayout TopBottom
+  }
+}

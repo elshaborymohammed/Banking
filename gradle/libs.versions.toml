@@ -1,0 +1,8 @@
+# Shared versions for all Gradle modules of the Banking repository.
+[versions]
+node-gradle = "7.1.0"
+# Node.js used by the build (downloaded, not taken from PATH). LikeC4 1.61 needs >= 22.23.3.
+nodejs = "26.15.0"
+
+[plugins]
+node-gradle = { id = "com.github.node-gradle.node", version.ref = "node-gradle" }

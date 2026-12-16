@@ -1,0 +1,145 @@
+// =====================================================================
+// Domain: Supporting Services (C4 Level 2 containers)
+// =====================================================================
+
+model {
+
+  extend bank.supporting {
+
+    // ---- Notifications -----------------------------------------------
+    notificationSvc = service 'Notification Service' {
+      technology '[Container: Java 21 / Spring Boot (Kafka consumer)]'
+      description 'Transaction alerts, OTP fallback, marketing consents. Arabic / English templates.'
+    }
+    notificationDb = database 'Notification Store' {
+      #optional
+      technology '[Container: MongoDB]'
+      description 'Optional. Templates and delivery logs. PostgreSQL JSONB is the default if not justified.'
+    }
+
+    // ---- Documents --------------------------------------------------------
+    documentSvc = service 'Document Service' {
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Generates statements, contracts and advices (PDF); e-signature hand-off; retention.'
+    }
+    documentStore = objectstore 'Document Store' {
+      #pii
+      technology '[Container: S3-compatible object storage (on-prem, Egypt)]'
+      description 'Generated statements and contracts.'
+    }
+
+    // ---- Workflow -----------------------------------------------------------
+    workflowSvc = service 'Workflow Service' {
+      technology '[Container: Flowable BPMN on Spring Boot]'
+      description 'Human tasks: KYC review, credit approval, maker-checker, recon break investigation.'
+    }
+    workflowDb = database 'Workflow Database' {
+      technology '[Container: PostgreSQL]'
+      description 'Process instances, tasks, history.'
+    }
+
+    // ---- Reconciliation --------------------------------------------
+    reconSvc = service 'Reconciliation Service' {
+      #money
+      technology '[Container: Java 21 / Spring Batch]'
+      description 'Matches ledger postings to switch and scheme settlement files (InstaPay, ACH, RTGS, Meeza, Visa / Mastercard).'
+    }
+    reconDb = database 'Reconciliation Database' {
+      technology '[Container: PostgreSQL]'
+      description 'Imported statements, match results, breaks.'
+    }
+
+    // ---- End-of-day batch ---------------------------------------
+    eodBatch = service 'End-of-Day Batch' {
+      technology '[Container: Java 21 / Spring Batch (scheduled)]'
+      description 'Business-date roll, interest accrual and fee runs, loan billing, statement triggers. Idempotent per business date.'
+    }
+    eodDb = database 'Batch Job Repository' {
+      technology '[Container: PostgreSQL]'
+      description 'Job executions, checkpoints, business calendar.'
+    }
+
+    // ---- General ledger --------------------------------------------------
+    glSvc = service 'General Ledger Service' {
+      #regulatory
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Maps sub-ledger postings to the chart of accounts; daily GL balances and trial balance.'
+    }
+    glDb = database 'GL Database' {
+      technology '[Container: PostgreSQL]'
+      description 'Chart of accounts, mapping rules, GL balances.'
+    }
+  }
+
+  // ---- Notifications -----------------------------------------------------------
+  bank.platform.eventBus -[async]-> bank.supporting.notificationSvc 'Delivers PaymentCompleted, AuthorizationDecided, InstalmentDue' {
+    technology 'Kafka'
+  }
+  bank.supporting.notificationSvc -> bank.supporting.notificationDb 'Reads templates, writes delivery logs' {
+    technology 'MongoDB wire protocol'
+  }
+  bank.supporting.notificationSvc -> messaging 'Sends SMS, push and email' {
+    technology 'HTTPS'
+  }
+
+  // ---- Documents ---------------------------------------------------------------
+  bank.supporting.documentSvc -> bank.supporting.documentStore 'Stores generated documents' {
+    technology 'S3 API'
+  }
+  bank.core.lendingSvc -> bank.supporting.documentSvc 'Generates loan contracts' {
+    technology 'HTTPS / JSON'
+  }
+
+  // ---- Workflow --------------------------------------------------------------
+  bank.supporting.workflowSvc -> bank.supporting.workflowDb 'Persists process state' {
+    technology 'JDBC'
+  }
+  bank.supporting.workflowSvc -[async]-> bank.platform.eventBus 'Publishes TaskCompleted (approval decisions)' {
+    technology 'Kafka (outbox)'
+  }
+
+  // ---- Reconciliation -------------------------------------------------------
+  bank.platform.eventBus -[async]-> bank.supporting.reconSvc 'Delivers PostingCommitted, PaymentCompleted' {
+    technology 'Kafka'
+  }
+  bank.platform.paymentSwitchAcl -> bank.supporting.reconSvc 'Delivers settlement reports' {
+    technology 'SFTP drop / gRPC'
+  }
+  bank.platform.cardSwitchAcl -> bank.supporting.reconSvc 'Delivers scheme clearing files' {
+    technology 'SFTP drop / gRPC'
+  }
+  bank.supporting.reconSvc -> bank.supporting.reconDb 'Stores matches and breaks' {
+    technology 'JDBC'
+  }
+  bank.supporting.reconSvc -> bank.supporting.workflowSvc 'Opens break investigation tasks' {
+    technology 'HTTPS / JSON'
+  }
+
+  // ---- End-of-day batch ------------------------------------------------------
+  bank.supporting.eodBatch -> bank.supporting.eodDb 'Checkpoints jobs' {
+    technology 'JDBC'
+  }
+  bank.supporting.eodBatch -[async]-> bank.platform.eventBus 'Publishes BusinessDateClosed' {
+    technology 'Kafka (outbox)'
+  }
+  bank.supporting.eodBatch -> bank.core.ledgerSvc.postingApi 'Posts accruals and fees (idempotent per business date)' {
+    technology 'gRPC'
+  }
+  bank.supporting.eodBatch -> bank.core.lendingSvc 'Triggers instalment billing and arrears ageing' {
+    technology 'gRPC'
+  }
+  bank.supporting.eodBatch -> bank.supporting.documentSvc 'Triggers monthly statements' {
+    technology 'HTTPS / JSON'
+  }
+
+  // ---- General ledger ----------------------------------------------------
+  bank.platform.eventBus -[async]-> bank.supporting.glSvc 'Delivers PostingCommitted' {
+    technology 'Kafka'
+  }
+  bank.supporting.glSvc -> bank.supporting.glDb 'Writes GL balances' {
+    technology 'JDBC'
+  }
+  bank.supporting.glSvc -[async]-> bank.platform.eventBus 'Publishes GlDayClosed' {
+    technology 'Kafka (outbox)'
+  }
+}

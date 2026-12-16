@@ -1,0 +1,102 @@
+// =====================================================================
+// People and external systems (C4 Level 1 elements)
+// Assumption: scope is a RETAIL digital bank in Egypt, regulated by CBE.
+// Corporate banking would add corporate users, maker-checker portals,
+// bulk payments and trade finance. Core modernization would make the
+// legacy core a migration source rather than a long-lived dependency.
+// =====================================================================
+
+model {
+
+  // ---- People ---------------------------------------------------------
+  customer = person 'Retail Customer' {
+    technology '[Person]'
+    description 'Opens accounts, onboards via eKYC, pays, transfers and manages cards and loans.'
+  }
+
+  opsStaff = staff 'Bank Operations Staff' {
+    technology '[Person: bank staff]'
+    description 'Back-office, KYC reviewers, card and lending operations, reconciliation.'
+  }
+
+  complianceOfficer = staff 'Compliance & Risk Officer' {
+    technology '[Person: bank staff]'
+    description 'Handles AML alerts, fraud cases, audit queries and CBE reporting sign-off.'
+  }
+
+  analyst = staff 'Finance & Risk Analyst' {
+    technology '[Person: bank staff]'
+    description 'Finance, risk and management reporting: dashboards and ad-hoc analysis on pseudonymised marts.'
+  }
+
+  // ---- External systems -----------------------------------------------
+  cbe = externalSystem 'Central Bank of Egypt (CBE)' {
+    #regulatory
+    technology '[Software System: external]'
+    description 'Regulator. Receives prudential, AML (EMLCU) and statistical reports.'
+  }
+
+  paymentNetworks = externalSystem 'Egyptian Payment Infrastructure' {
+    #money
+    technology '[Software System: external]'
+    description 'Domestic and cross-border payment switches.'
+
+    instapay = externalSystem 'IPN / InstaPay' {
+      technology '[Software System: external, ISO 20022]'
+      description 'Instant Payment Network for real-time retail transfers.'
+    }
+    ach = externalSystem 'EG-ACH' {
+      technology '[Software System: external]'
+      description 'Automated Clearing House for batch credits and debits (salaries, bills).'
+    }
+    rtgs = externalSystem 'CBE RTGS' {
+      technology '[Software System: external]'
+      description 'Real-time gross settlement for high-value payments and settlement positions.'
+    }
+    swift = externalSystem 'SWIFT' {
+      technology '[Software System: external, MT/MX]'
+      description 'Cross-border payments.'
+    }
+  }
+
+  cardSchemes = externalSystem 'Card Schemes & Switch' {
+    #money
+    technology '[Software System: external, ISO 8583]'
+    description 'Card authorization and clearing.'
+
+    meeza = externalSystem 'Meeza / EBC Switch' {
+      technology '[Software System: external, ISO 8583]'
+      description 'National card scheme operated by Egyptian Banks Company.'
+    }
+    intlSchemes = externalSystem 'Visa / Mastercard' {
+      technology '[Software System: external, ISO 8583]'
+      description 'International card schemes.'
+    }
+  }
+
+  iscore = externalSystem 'I-Score' {
+    technology '[Software System: external]'
+    description 'Egyptian credit bureau. Credit reports and monthly data submission.'
+  }
+
+  ekycProvider = externalSystem 'eKYC & National ID Verification' {
+    #pii
+    technology '[Software System: external]'
+    description 'ID document OCR, liveness and Civil Registry / National ID match.'
+  }
+
+  messaging = externalSystem 'SMS & Push Providers' {
+    technology '[Software System: external]'
+    description 'Local SMS aggregator (OTP, alerts), FCM / APNs push, email relay.'
+  }
+
+  cdn = externalSystem 'Content Delivery Network (CDN)' {
+    technology '[Software System: external, e.g. Akamai / Cloudflare, or an Egyptian ISP CDN]'
+    description 'Caches and serves static, public, content-hashed assets (JS / CSS bundles, fonts, images) close to customers. Never carries API calls, logins or customer data (ADR-0012).'
+  }
+
+  legacyCore = externalSystem 'Legacy Core Banking' {
+    technology '[Software System: external, legacy]'
+    description 'Existing core (if any). Source of migrated accounts and balances during coexistence.'
+  }
+}

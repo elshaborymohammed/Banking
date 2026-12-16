@@ -1,0 +1,130 @@
+// =====================================================================
+// Domain: Channels & Edge (C4 Level 2 containers)
+// =====================================================================
+
+model {
+
+  extend bank.channels {
+
+    mobileApp = mobileapp 'Mobile Banking App' {
+      technology '[Container: Kotlin (Android) / Swift (iOS)]'
+      description 'Retail customer app: onboarding, accounts, transfers, cards, loans. Device binding and certificate pinning.'
+    }
+
+    webApp = webapp 'Internet Banking Web App' {
+      technology '[Container: TypeScript / React SPA]'
+      description 'Retail internet banking in Arabic (RTL) and English.'
+    }
+
+    staticOrigin = objectstore 'Static Asset Origin' {
+      technology '[Container: NGINX + S3-compatible object storage (on-prem, Egypt)]'
+      description 'Versioned web app releases. Serves index.html (with Subresource Integrity hashes) directly, and is the CDN origin for immutable, content-hashed assets. Reachable only through the WAF (ADR-0012).'
+    }
+
+    backofficePortal = webapp 'Back-office Portal' {
+      technology '[Container: TypeScript / React SPA]'
+      description 'Staff portal: KYC review, case management, maker-checker approvals, recon breaks.'
+    }
+
+    apiGateway = service 'API Gateway' {
+      technology '[Container: Kong Gateway]'
+      description 'Single entry point. TLS termination, token validation, rate limiting, request IDs, WAF in front.'
+    }
+
+    iam = service 'Identity & Access Management' {
+      #pii
+      technology '[Container: Keycloak (OIDC / OAuth 2.1)]'
+      description 'Customer and staff identities, MFA / OTP, device binding, sessions, RBAC for staff.'
+    }
+
+    iamDb = database 'IAM Database' {
+      #pii
+      technology '[Container: PostgreSQL]'
+      description 'Identities, credentials, device registrations, consents.'
+    }
+
+    iamCache = cache 'Session Cache' {
+      technology '[Container: Redis]'
+      description 'Sessions and OTP counters. Cache only; never the source of truth.'
+    }
+  }
+
+  // ---- People -> channels ---------------------------------------------
+  customer -> bank.channels.mobileApp 'Banks using' {
+    technology 'HTTPS'
+  }
+  customer -> bank.channels.webApp 'Banks using' {
+    technology 'HTTPS'
+  }
+  opsStaff -> bank.channels.backofficePortal 'Reviews KYC, handles operations and recon breaks' {
+    technology 'HTTPS (corporate network / VPN)'
+  }
+  complianceOfficer -> bank.channels.backofficePortal 'Works AML / fraud cases, signs off CBE reports' {
+    technology 'HTTPS (corporate network / VPN)'
+  }
+
+  // ---- Channels -> edge -----------------------------------------------
+  // Internet traffic enters through the WAF only (see /model/domains/security.c4)
+  bank.channels.mobileApp -> bank.channels.waf 'Calls APIs' {
+    technology 'HTTPS / JSON, TLS 1.3, certificate pinning'
+  }
+  bank.channels.webApp -> bank.channels.waf 'Loads index.html, calls APIs' {
+    technology 'HTTPS / JSON, TLS 1.3'
+  }
+  bank.channels.webApp -> cdn 'Loads JS / CSS bundles, fonts, images (SRI-checked)' {
+    technology 'HTTPS, TLS 1.3'
+  }
+  bank.channels.mobileApp -> cdn 'Loads images and public content' {
+    technology 'HTTPS, TLS 1.3'
+  }
+  cdn -> bank.channels.waf 'Fetches assets from origin on cache miss' {
+    technology 'HTTPS, origin auth header, CDN IP allow-list'
+  }
+  bank.channels.backofficePortal -> bank.channels.apiGateway 'Calls staff APIs (internal ingress only, never internet-exposed)' {
+    technology 'HTTPS / JSON, corporate network'
+  }
+  bank.channels.mobileApp -> bank.channels.iam 'Authenticates (PKCE, MFA)' {
+    technology 'OIDC (through WAF)'
+  }
+  bank.channels.webApp -> bank.channels.iam 'Authenticates (PKCE, MFA)' {
+    technology 'OIDC (through WAF)'
+  }
+  bank.channels.backofficePortal -> bank.channels.iam 'Staff SSO' {
+    technology 'OIDC'
+  }
+  bank.channels.apiGateway -> bank.channels.iam 'Validates tokens (JWKS, introspection)' {
+    technology 'HTTPS'
+  }
+  bank.channels.iam -> bank.channels.iamDb 'Reads / writes identities' {
+    technology 'JDBC'
+  }
+  bank.channels.iam -> bank.channels.iamCache 'Stores sessions, OTP counters' {
+    technology 'RESP'
+  }
+  bank.channels.iam -> messaging 'Sends OTP' {
+    technology 'HTTPS'
+  }
+
+  // ---- Gateway routes to domain services -------------------------------
+  bank.channels.apiGateway -> bank.core.customerSvc.customerApi 'Routes onboarding / profile' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.core.accountsSvc 'Routes account / balance queries' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.core.paymentsSvc.paymentApi 'Routes transfers (Idempotency-Key header)' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.core.cardsSvc 'Routes card management' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.core.lendingSvc 'Routes loan applications' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.supporting.workflowSvc 'Routes staff tasks and approvals' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.risk.fraudSvc 'Routes case management' {
+    technology 'HTTPS / JSON'
+  }
+}

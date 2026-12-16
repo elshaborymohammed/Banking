@@ -1,0 +1,60 @@
+// =====================================================================
+// Dynamic view (container level): outbound InstaPay transfer, happy path.
+// Failure handling (compensation) is described in the view description.
+// =====================================================================
+
+views 'Dynamic' {
+
+  dynamic view instapayTransfer {
+    title 'Outbound InstaPay transfer (container level)'
+    description '
+      Happy path. On any failure after step 7 the saga compensates: releases the ledger hold
+      (reversing entry) and the limit reservation, then publishes PaymentFailed.
+      A switch timeout leaves the payment PENDING until the switch status or the recon run resolves it.
+    '
+
+    customer -> bank.channels.mobileApp 'Submits transfer'
+    bank.channels.mobileApp -> bank.channels.apiGateway 'POST /payments with Idempotency-Key'
+    bank.channels.apiGateway -> bank.core.paymentsSvc 'Routes request; saga starts'
+    bank.core.paymentsSvc -> bank.core.accountsSvc 'Validates debtor account'
+    bank.core.paymentsSvc -> bank.risk.limitsSvc 'Reserves daily InstaPay limit'
+    bank.core.paymentsSvc -> bank.risk.fraudSvc 'Scores payment: ALLOW'
+    bank.core.paymentsSvc -> bank.core.ledgerSvc 'Places hold (idempotent)'
+    bank.core.paymentsSvc -> bank.platform.paymentSwitchAcl 'Sends credit transfer'
+    bank.platform.paymentSwitchAcl -> paymentNetworks.instapay 'pacs.008'
+    paymentNetworks.instapay -> bank.platform.paymentSwitchAcl 'pacs.002 accepted'
+    bank.platform.paymentSwitchAcl -> bank.core.paymentsSvc 'Status: settled'
+    bank.core.paymentsSvc -> bank.core.ledgerSvc 'Converts hold to posting (debit customer, credit IPN settlement)'
+    bank.core.ledgerSvc -> bank.platform.eventBus 'PostingCommitted (outbox)'
+    bank.core.paymentsSvc -> bank.platform.eventBus 'PaymentCompleted (outbox)'
+    bank.platform.eventBus -> bank.supporting.notificationSvc 'Delivers PaymentCompleted'
+    bank.supporting.notificationSvc -> messaging 'Sends SMS / push alert'
+
+    autoLayout LeftRight
+  }
+
+  dynamic view customerOnboarding {
+    title 'Customer onboarding across shards (component level)'
+    description '
+      Uniqueness of National ID cannot be enforced inside a shard, so the identity is reserved first in the
+      unsharded directory, then the customer is created on its shard, then the reservation is confirmed.
+      On rejection (eKYC, sanctions) or timeout the saga releases the reservation. Retries reuse the Idempotency-Key.
+    '
+
+    bank.channels.apiGateway -> bank.core.customerSvc.customerApi 'POST /customers with Idempotency-Key'
+    bank.core.customerSvc.customerApi -> bank.core.customerSvc.onboarding 'Start onboarding'
+    bank.core.customerSvc.onboarding -> bank.core.customerSvc.identityIndex 'Reserve National ID + mobile'
+    bank.core.customerSvc.identityIndex -> bank.platform.hsm 'HMAC(National ID), HMAC(mobile)'
+    bank.core.customerSvc.identityIndex -> bank.core.customerDirectoryDb 'INSERT reservation (UNIQUE): new customer_id + bucket'
+    bank.core.customerSvc.onboarding -> ekycProvider 'Verify ID, OCR, liveness'
+    bank.core.customerSvc.onboarding -> bank.risk.fraudSvc 'Sanctions / PEP screening: clear'
+    bank.core.customerSvc.onboarding -> bank.core.customerSvc.customerRepository 'Create customer'
+    bank.core.customerSvc.customerRepository -> bank.core.customerSvc.shardRouter 'customer_id -> bucket -> shard'
+    bank.core.customerSvc.customerRepository -> bank.core.customerDb 'One transaction on that shard: customer rows + outbox row'
+    bank.core.customerSvc.onboarding -> bank.core.customerSvc.identityIndex 'Confirm reservation'
+    bank.core.customerSvc.identityIndex -> bank.core.customerDirectoryDb 'UPDATE status = ACTIVE'
+    bank.core.customerSvc.outboxRelay -> bank.platform.eventBus 'CustomerOnboarded (key = customer_id)'
+
+    autoLayout LeftRight
+  }
+}

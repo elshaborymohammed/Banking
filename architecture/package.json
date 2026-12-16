@@ -1,0 +1,8 @@
+{
+  "name": "banking-architecture",
+  "private": true,
+  "description": "LikeC4 tooling for the architecture model in this module. Run through Gradle: ./gradlew :architecture:tasks --group likec4",
+  "devDependencies": {
+    "likec4": "1.61.1"
+  }
+}

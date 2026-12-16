@@ -1,0 +1,173 @@
+// =====================================================================
+// Banking Platform: LikeC4 specification (element kinds, tags, styles)
+// Conventions (see /CLAUDE.md):
+//   * C4 levels: Context -> Container -> Component. One level per view.
+//   * Every element carries its C4 type and technology in `technology`,
+//     e.g. '[Container: PostgreSQL]'.
+//   * Domains are DDD bounded contexts. They are drawn as boundaries,
+//     not as C4 elements.
+// =====================================================================
+
+specification {
+
+  // ---- C4 element kinds ---------------------------------------------
+  element person {
+    notation 'Person'
+    style {
+      shape person
+      color green
+    }
+  }
+
+  element staff {
+    notation 'Person (bank staff)'
+    style {
+      shape person
+      color indigo
+    }
+  }
+
+  element system {
+    notation 'Software System'
+    style {
+      color primary
+    }
+  }
+
+  element externalSystem {
+    notation 'External Software System'
+    style {
+      color gray
+    }
+  }
+
+  // Bounded-context boundary inside the bank (grouping only)
+  element domain {
+    notation 'Domain boundary (DDD bounded context)'
+    style {
+      color slate
+      opacity 8%
+      border dashed
+    }
+  }
+
+  element webapp {
+    notation 'Container: web application'
+    style {
+      shape browser
+      color sky
+    }
+  }
+
+  element mobileapp {
+    notation 'Container: mobile application'
+    style {
+      shape mobile
+      color sky
+    }
+  }
+
+  element service {
+    notation 'Container: service'
+    style {
+      color blue
+    }
+  }
+
+  element database {
+    notation 'Container: database'
+    style {
+      shape cylinder
+      color indigo
+    }
+  }
+
+  element cache {
+    notation 'Container: cache (never source of truth)'
+    style {
+      shape cylinder
+      color secondary
+    }
+  }
+
+  element objectstore {
+    notation 'Container: object storage'
+    style {
+      shape storage
+      color indigo
+    }
+  }
+
+  element queue {
+    notation 'Container: event bus / queue'
+    style {
+      shape queue
+      color amber
+    }
+  }
+
+  element appliance {
+    notation 'Container: hardware appliance'
+    style {
+      color red
+    }
+  }
+
+  element component {
+    notation 'Component'
+    style {
+      color secondary
+    }
+  }
+
+  // ---- Deployment node kinds ----------------------------------------
+  deploymentNode environment {
+    notation 'Environment'
+  }
+  deploymentNode site {
+    notation 'Data centre (Egypt)'
+    style {
+      color slate
+    }
+  }
+  deploymentNode cluster {
+    notation 'Kubernetes cluster'
+    style {
+      color blue
+    }
+  }
+  deploymentNode vm {
+    notation 'VM / bare-metal pool'
+    style {
+      color indigo
+    }
+  }
+  deploymentNode zone {
+    notation 'Network zone'
+    style {
+      color gray
+    }
+  }
+
+  // ---- Relationship kinds -------------------------------------------
+  relationship sync {
+    notation 'Synchronous call'
+    line solid
+  }
+  relationship async {
+    notation 'Asynchronous event (Kafka, via transactional outbox)'
+    line dashed
+    color amber
+  }
+
+  // ---- Tags ---------------------------------------------------------
+  tag money {
+    color #D97706
+  }  // touches money movement; must be idempotent
+  tag pii           // holds personal / KYC data (data residency: Egypt)
+  tag acl           // anti-corruption layer around an external or legacy system
+  tag optional      // optional engine, added only if the access pattern requires it
+  tag regulatory    // feeds CBE reporting or audit obligations
+  tag security      // security control (see SECURITY.md)
+  tag pci           // in PCI DSS cardholder data environment (CDE) scope
+}

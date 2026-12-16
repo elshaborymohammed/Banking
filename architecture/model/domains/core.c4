@@ -1,0 +1,190 @@
+// =====================================================================
+// Domain: Core Banking (C4 Level 2 containers)
+// Rules applied:
+//   R1 Only the Ledger changes money (double-entry, append-only).
+//   R2 Every money operation carries an idempotency key, stored in the
+//      calling service's own database.
+//   R4 Database per service; no cross-service database access.
+//   R5 Events are published through a transactional outbox.
+//   R6 Fraud and limit checks run synchronously before posting.
+// =====================================================================
+
+model {
+
+  extend bank.core {
+
+    // ---- Customer & KYC ---------------------------------------------
+    customerSvc = service 'Customer & KYC Service' {
+      #pii
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Customer master, onboarding, eKYC orchestration, risk rating, KYC refresh.'
+    }
+    customerDb = database 'Customer Database (sharded)' {
+      #pii
+      technology '[Container: PostgreSQL, hash-sharded on customer_id: 256 buckets over 4 Patroni clusters]'
+      description 'Customer records, KYC cases, risk rating, consents, outbox and idempotency tables. Every row carries customer_id; one customer lives on exactly one shard. See ADR-0005.'
+    }
+    customerDirectoryDb = database 'Customer Directory Database' {
+      #pii
+      technology '[Container: PostgreSQL (single HA cluster, not sharded)]'
+      description 'Shard map (bucket -> cluster) and global blind indexes: HMAC(National ID), HMAC(mobile) -> customer_id, bucket. Enforces uniqueness across shards.'
+    }
+    kycDocStore = objectstore 'KYC Document Store' {
+      #pii
+      technology '[Container: S3-compatible object storage (on-prem, Egypt)]'
+      description 'National ID images, selfies and liveness evidence. Encrypted, retention-managed.'
+    }
+
+    // ---- Product catalog -------------------------------------------
+    productSvc = service 'Product Catalog Service' {
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Product definitions: account types, fees, interest rates, card and loan products. Versioned.'
+    }
+    productDb = database 'Product Database' {
+      technology '[Container: PostgreSQL]'
+      description 'Versioned product terms and pricing.'
+    }
+
+    // ---- Accounts ------------------------------------------------------
+    accountsSvc = service 'Accounts Service' {
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Account lifecycle (open, freeze, dormant, close), holds, mandates. Holds no balances of record.'
+    }
+    accountsDb = database 'Accounts Database' {
+      technology '[Container: PostgreSQL]'
+      description 'Account state, holds, outbox and idempotency tables.'
+    }
+
+    // ---- Ledger ------------------------------------------------------------
+    ledgerSvc = service 'Ledger Service' {
+      #money
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'The only writer of money. Double-entry, append-only, immutable journal; balances derived from it.'
+    }
+    ledgerDb = database 'Ledger Database' {
+      #money
+      technology '[Container: PostgreSQL (SERIALIZABLE / row locks)]'
+      description 'Journal entries, postings, balance snapshots, idempotency keys, outbox. Append-only.'
+    }
+
+    // ---- Payments ------------------------------------------------------
+    paymentsSvc = service 'Payments Service' {
+      #money
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Internal and domestic (InstaPay, ACH, RTGS) and SWIFT payments. Orchestrates the payment saga.'
+    }
+    paymentsDb = database 'Payments Database' {
+      #money
+      technology '[Container: PostgreSQL]'
+      description 'Payment orders, saga state, idempotency keys, outbox.'
+    }
+
+    // ---- Cards -----------------------------------------------------------
+    cardsSvc = service 'Cards Service' {
+      #money
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Card issuing and lifecycle, authorization decisions, clearing and chargebacks (Meeza, Visa, Mastercard).'
+    }
+    cardsDb = database 'Cards Database' {
+      #money
+      technology '[Container: PostgreSQL]'
+      description 'Card records (tokenized PAN), authorizations, clearing, outbox, idempotency.'
+    }
+    cardsCache = cache 'Card Limit Cache' {
+      technology '[Container: Redis]'
+      description 'Low-latency open-to-buy and card status cache, rebuilt from the database.'
+    }
+
+    // ---- Lending -----------------------------------------------------------
+    lendingSvc = service 'Lending Service' {
+      #money
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Loan origination, credit decisioning, schedules, repayments, arrears and provisioning inputs.'
+    }
+    lendingDb = database 'Lending Database' {
+      #money
+      technology '[Container: PostgreSQL]'
+      description 'Applications, contracts, schedules, outbox, idempotency.'
+    }
+  }
+
+  // Customer & KYC relationships are declared on its components: see /model/components/customer.c4
+
+  // ---- Product catalog -------------------------------------------------
+  bank.core.productSvc -> bank.core.productDb 'Reads / writes product versions' {
+    technology 'JDBC'
+  }
+  bank.core.productSvc -[async]-> bank.platform.eventBus 'Publishes ProductVersionPublished' {
+    technology 'Kafka (outbox)'
+  }
+
+  // ---- Accounts ------------------------------------------------------------
+  bank.core.accountsSvc -> bank.core.accountsDb 'Reads / writes accounts' {
+    technology 'JDBC'
+  }
+  bank.core.accountsSvc -> bank.core.productSvc 'Reads product terms' {
+    technology 'gRPC'
+  }
+  bank.core.accountsSvc -> bank.core.ledgerSvc.queryApi 'Opens ledger accounts, reads balances' {
+    technology 'gRPC'
+  }
+  bank.core.accountsSvc -> bank.platform.legacyCoreAcl 'Reads legacy accounts during coexistence' {
+    technology 'gRPC'
+  }
+  bank.platform.eventBus -[async]-> bank.core.accountsSvc 'Delivers CustomerOnboarded' {
+    technology 'Kafka'
+  }
+  bank.core.accountsSvc -[async]-> bank.platform.eventBus 'Publishes AccountOpened, AccountStatusChanged' {
+    technology 'Kafka (outbox)'
+  }
+
+  // Ledger relationships: see /model/components/ledger.c4
+
+  // Payments relationships: see /model/components/payments.c4
+
+  // ---- Cards -----------------------------------------------------------------
+  bank.platform.cardSwitchAcl -> bank.core.cardsSvc 'Forwards authorization and clearing requests' {
+    technology 'gRPC'
+  }
+  bank.core.cardsSvc -> bank.core.cardsDb 'Reads / writes cards and authorizations' {
+    technology 'JDBC'
+  }
+  bank.core.cardsSvc -> bank.core.cardsCache 'Reads open-to-buy and card status' {
+    technology 'RESP'
+  }
+  bank.core.cardsSvc -> bank.platform.hsm 'Verifies PIN, CVV and ARQC' {
+    technology 'TCP (host command set)'
+  }
+  bank.core.cardsSvc -> bank.risk.fraudSvc 'Scores authorization (sync)' {
+    technology 'gRPC'
+  }
+  bank.core.cardsSvc -> bank.risk.limitsSvc 'Checks card and channel limits (sync)' {
+    technology 'gRPC'
+  }
+  bank.core.cardsSvc -> bank.core.ledgerSvc.postingApi 'Posts authorization holds and clearing (idempotent)' {
+    technology 'gRPC'
+  }
+  bank.core.cardsSvc -[async]-> bank.platform.eventBus 'Publishes CardIssued, AuthorizationDecided, ClearingPosted' {
+    technology 'Kafka (outbox)'
+  }
+
+  // ---- Lending -------------------------------------------------------------
+  bank.core.lendingSvc -> bank.core.lendingDb 'Reads / writes applications and contracts' {
+    technology 'JDBC'
+  }
+  bank.core.lendingSvc -> bank.core.productSvc 'Reads loan product terms' {
+    technology 'gRPC'
+  }
+  bank.core.lendingSvc -> iscore 'Pulls credit reports' {
+    technology 'HTTPS'
+  }
+  bank.core.lendingSvc -> bank.supporting.workflowSvc 'Opens credit approval tasks' {
+    technology 'HTTPS / JSON'
+  }
+  bank.core.lendingSvc -> bank.core.ledgerSvc.postingApi 'Posts disbursements, repayments and interest (idempotent)' {
+    technology 'gRPC'
+  }
+  bank.core.lendingSvc -[async]-> bank.platform.eventBus 'Publishes LoanDisbursed, InstalmentDue, LoanInArrears' {
+    technology 'Kafka (outbox)'
+  }
+}

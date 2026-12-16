@@ -1,0 +1,236 @@
+// =====================================================================
+// Security controls (C4 Level 2), added to the existing domains.
+// See /architecture/doc/SECURITY.md and ADR-0006, ADR-0007, ADR-0008.
+//
+// Security is not a separate bounded context: edge controls sit in
+// Channels & Edge, the card vault in Core, shared security services in
+// Platform. Everything here is tagged #security.
+// =====================================================================
+
+model {
+
+  // ---- People and external systems ---------------------------------------
+  socAnalyst = staff 'Security Operations (SOC) Analyst' {
+    technology '[Person: bank staff]'
+    description '24x7 monitoring, triage and incident response. Separate from operations and compliance (segregation of duties).'
+  }
+
+  corporateDirectory = externalSystem 'Corporate Directory' {
+    #security
+    technology '[Software System: external, Active Directory]'
+    description 'Workforce identities, joiner-mover-leaver process, group membership for staff RBAC.'
+  }
+
+  deviceAttestation = externalSystem 'Device Attestation Services' {
+    #security
+    technology '[Software System: external, Google Play Integrity / Apple App Attest]'
+    description 'Proves the request comes from the genuine, unmodified banking app on a non-rooted device.'
+  }
+
+  // ---- Channels & Edge ---------------------------------------------------
+  extend bank.channels {
+    waf = service 'WAF & Anti-DDoS' {
+      #security
+      technology '[Container: WAF appliance (e.g. F5 Advanced WAF) + ISP volumetric scrubbing]'
+      description 'Only internet entry point. TLS termination, OWASP / API attack rules, bot and credential-stuffing defence, geo and rate limits.'
+    }
+  }
+
+  // ---- Core (cards) ------------------------------------------------------
+  extend bank.core {
+    cardVault = service 'Card Tokenization Vault' {
+      #security #pci
+      technology '[Container: Java 21 / Spring Boot, in the PCI DSS cardholder data environment]'
+      description 'Only place a clear PAN exists. Issues format-preserving tokens; detokenizes only for the card switch adapter and card production.'
+    }
+    cardVaultDb = database 'Card Vault Database' {
+      #security #pci
+      technology '[Container: PostgreSQL, PAN encrypted with HSM-held keys]'
+      description 'Token <-> encrypted PAN mapping, key version per record for re-encryption.'
+    }
+  }
+
+  // ---- Platform -------------------------------------------------------------
+  extend bank.platform {
+    secretsVault = service 'Secrets & Certificate Manager' {
+      #security
+      technology '[Container: HashiCorp Vault, HSM auto-unseal]'
+      description 'Short-lived database credentials per service, internal PKI for mTLS certificates, encryption-as-a-service. No static passwords in config.'
+    }
+    siem = service 'SIEM' {
+      #security
+      technology '[Container: SIEM platform (e.g. IBM QRadar / Splunk ES), on-prem]'
+      description 'Correlates security events from edge, IAM, PAM, audit and infrastructure; detection rules and SOC case management.'
+    }
+    pam = service 'Privileged Access Management' {
+      #security
+      technology '[Container: PAM suite (e.g. CyberArk), session recording]'
+      description 'The only path for humans to production hosts and databases: just-in-time, MFA, approved, recorded.'
+    }
+  }
+
+  // ---- Edge ------------------------------------------------------------------
+  bank.channels.waf -> bank.channels.apiGateway 'Forwards filtered API traffic' {
+    technology 'HTTPS, mTLS'
+  }
+  bank.channels.waf -> bank.channels.staticOrigin 'Forwards index.html and origin fetches' {
+    technology 'HTTPS'
+  }
+  bank.channels.waf -> bank.channels.iam 'Forwards OIDC login flows' {
+    technology 'HTTPS'
+  }
+  bank.channels.waf -> bank.platform.siem 'Streams attack, bot and rate-limit events' {
+    technology 'Syslog / CEF'
+  }
+
+  // ---- Customer authentication (ADR-0008) -----------------------------------
+  bank.channels.mobileApp -> deviceAttestation 'Requests integrity token' {
+    technology 'Play Integrity / App Attest SDK'
+  }
+  bank.channels.iam -> deviceAttestation 'Verifies integrity token at login and device binding' {
+    technology 'HTTPS'
+  }
+  bank.channels.iam -> bank.platform.siem 'Sends authentication and device-binding events' {
+    technology 'Syslog / CEF'
+  }
+
+  // ---- Workforce identity -------------------------------------------------
+  bank.channels.iam -> corporateDirectory 'Federates staff identities and groups' {
+    technology 'LDAPS / Kerberos'
+  }
+  opsStaff -> bank.platform.pam 'Requests privileged access to hosts and databases (MFA, approval)' {
+    technology 'HTTPS'
+  }
+  bank.platform.pam -> corporateDirectory 'Authenticates administrators' {
+    technology 'LDAPS'
+  }
+  bank.platform.pam -> bank.core 'Brokers recorded admin sessions to servers and databases' {
+    technology 'SSH / database protocols (proxied)'
+  }
+  bank.platform.pam -> bank.platform.siem 'Sends session and approval logs' {
+    technology 'Syslog / CEF'
+  }
+
+  // ---- Secrets and keys (ADR-0006) ----------------------------------------
+  bank.platform.secretsVault -> bank.platform.hsm 'Auto-unseal and root CA keys' {
+    technology 'PKCS#11'
+  }
+  bank.core -> bank.platform.secretsVault 'Fetch short-lived DB credentials and mTLS certificates' {
+    technology 'HTTPS (Kubernetes auth)'
+  }
+  bank.risk -> bank.platform.secretsVault 'Fetch short-lived DB credentials and mTLS certificates' {
+    technology 'HTTPS (Kubernetes auth)'
+  }
+  bank.supporting -> bank.platform.secretsVault 'Fetch short-lived DB credentials and mTLS certificates' {
+    technology 'HTTPS (Kubernetes auth)'
+  }
+  bank.channels.iam -> bank.platform.secretsVault 'Fetches DB credentials and certificates' {
+    technology 'HTTPS (Kubernetes auth)'
+  }
+
+  // ---- Monitoring ---------------------------------------------------------
+  bank.platform.observability -> bank.platform.siem 'Forwards security-relevant logs (Kubernetes audit, OS, network)' {
+    technology 'Syslog / CEF'
+  }
+  bank.risk.auditSvc -> bank.platform.siem 'Forwards business audit events (staff actions, approvals)' {
+    technology 'Kafka / Syslog'
+  }
+  socAnalyst -> bank.platform.siem 'Triages alerts, runs investigations' {
+    technology 'HTTPS'
+  }
+
+  // ---- Card data (ADR-0007) ---------------------------------------------
+  bank.core.cardsSvc -> bank.core.cardVault 'Tokenizes PAN at issuing; never stores a clear PAN' {
+    technology 'gRPC, mTLS'
+  }
+  bank.platform.cardSwitchAcl -> bank.core.cardVault 'Detokenizes / tokenizes PAN in scheme messages' {
+    technology 'gRPC, mTLS'
+  }
+  bank.core.cardVault -> bank.core.cardVaultDb 'Stores token -> encrypted PAN' {
+    technology 'JDBC, TLS'
+  }
+  bank.core.cardVault -> bank.platform.hsm 'Encrypts / decrypts PAN with HSM-held keys' {
+    technology 'PKCS#11'
+  }
+
+  // =====================================================================
+  // Hardening, second wave (SECURITY.md §6): integrity, recovery, SWIFT, DAM.
+  // =====================================================================
+
+  // ---- Ledger tamper evidence (ADR-0009) -----------------------------------
+  extend bank.core.ledgerSvc {
+    integritySealer = component 'Integrity Sealer' {
+      #security
+      technology '[Component: Java, SHA-256 hash chain + HSM-signed block seals]'
+      description 'After commit, reads the journal in commit-sequence order, chains entry hashes into blocks and signs each block root with an HSM key. Re-verifies the whole chain daily. Off the posting path, so no throughput cost.'
+    }
+  }
+  bank.core.ledgerSvc.integritySealer -> bank.core.ledgerDb 'Reads committed journal in order; stores block seals' {
+    technology 'JDBC (read-only role on journal tables)'
+  }
+  bank.core.ledgerSvc.integritySealer -> bank.platform.hsm 'Signs block roots (non-exportable signing key)' {
+    technology 'PKCS#11'
+  }
+  bank.core.ledgerSvc.integritySealer -[async]-> bank.platform.eventBus 'Publishes LedgerBlockSealed (archived to WORM by Audit)' {
+    technology 'Kafka (via outbox)'
+  }
+  bank.core.ledgerSvc.integritySealer -> bank.platform.siem 'Raises critical alert on hash-chain mismatch' {
+    technology 'Syslog / CEF'
+  }
+
+  extend bank.platform {
+    // ---- SWIFT secure zone (SWIFT CSCF) -------------------------------------
+    swiftGateway = service 'SWIFT Messaging Interface' {
+      #security #money
+      technology '[Container: SWIFT Alliance Access + Alliance Gateway, in the SWIFT secure zone]'
+      description 'Only path to SWIFTNet. Isolated per SWIFT Customer Security Controls Framework: dedicated hosts, operator MFA, jump server, message signing with SWIFT PKI.'
+    }
+
+    // ---- Database activity monitoring ------------------------------------
+    dbActivityMonitor = service 'Database Activity Monitoring' {
+      #security
+      technology '[Container: DAM (e.g. IBM Guardium / Imperva), agents on database hosts]'
+      description 'Independent record of every privileged and direct query on sensitive databases, including DBA sessions. Blocks or alerts on DML against append-only tables.'
+    }
+
+    // ---- Cyber recovery vault (ADR-0010) ----------------------------------
+    backupVault = service 'Cyber Recovery Vault' {
+      #security
+      technology '[Container: backup platform with immutable (object-lock) storage, isolated network]'
+      description 'Pulls encrypted backups through a one-way, time-windowed link; production admins have no credentials here. Copies are immutable for the retention period and scanned before restore.'
+    }
+  }
+
+  bank.platform.swiftGateway -> bank.platform.hsm 'Signs and verifies with SWIFT PKI keys (dedicated HSM partition)' {
+    technology 'PKCS#11'
+  }
+  bank.platform.swiftGateway -> bank.platform.siem 'Sends operator and message logs' {
+    technology 'Syslog / CEF'
+  }
+
+  bank.platform.dbActivityMonitor -> bank.core.ledgerDb 'Monitors all queries; alerts on UPDATE / DELETE of journal' {
+    technology 'DAM agent'
+  }
+  bank.platform.dbActivityMonitor -> bank.core.cardVaultDb 'Monitors all queries' {
+    technology 'DAM agent'
+  }
+  bank.platform.dbActivityMonitor -> bank.core.customerDb 'Monitors bulk reads of PII' {
+    technology 'DAM agent'
+  }
+  bank.platform.dbActivityMonitor -> bank.platform.siem 'Sends database activity alerts' {
+    technology 'Syslog / CEF'
+  }
+
+  bank.platform.backupVault -> bank.core.ledgerDb 'Pulls encrypted backups (vault initiates; production cannot reach the vault)' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.core.customerDb 'Pulls encrypted backups' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.risk.auditArchive 'Pulls audit archive copies' {
+    technology 'S3 replication, object lock'
+  }
+  bank.platform.backupVault -> bank.platform.siem 'Sends backup integrity and anomaly alerts' {
+    technology 'Syslog / CEF'
+  }
+}

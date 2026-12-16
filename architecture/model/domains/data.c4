@@ -1,0 +1,90 @@
+// =====================================================================
+// Domain: Data & Analytics (C4 Level 2 containers), ADR-0011
+// The bank-wide analytics warehouse. Fed only by Kafka events (no CDC,
+// no reads of service databases: rule 4, ADR-0003). Curated marts are
+// the published interface; consumers never read raw or staging tables.
+// =====================================================================
+
+model {
+
+  extend bank.data {
+
+    // ---- Ingestion and storage -----------------------------------------
+    ingestSvc = service 'Warehouse Ingestion Service' {
+      technology '[Container: Java 21 / Spring Boot (Kafka consumer)]'
+      description 'Consumes every domain topic, validates schemas, archives raw events and loads them into ClickHouse. Idempotent on event_id.'
+    }
+    rawEventArchive = objectstore 'Raw Event Archive' {
+      #pii
+      #regulatory
+      technology '[Container: S3-compatible object storage (MinIO, on-prem Egypt), Parquet, Object Lock]'
+      description 'Immutable copy of every event, kept beyond Kafka retention so the warehouse can be rebuilt by replay.'
+    }
+    analyticsWarehouse = database 'Analytics Warehouse' {
+      #pii
+      #regulatory
+      technology '[Container: ClickHouse cluster]'
+      description 'Raw, staging and mart layers. Raw facts deduplicated on event_id (ReplacingMergeTree). Row and column policies; analysts see pseudonymised marts only.'
+    }
+    transformSvc = service 'Transformation & Orchestration' {
+      technology '[Container: dbt Core + Apache Airflow (PostgreSQL metadata)]'
+      description 'Builds staging and marts per business date, runs data tests and the daily Ledger / GL tie-out, publishes mart readiness.'
+    }
+
+    // ---- Serving --------------------------------------------------------------
+    biPortal = webapp 'BI & MIS Portal' {
+      technology '[Container: Apache Superset, on-prem (PostgreSQL metadata)]'
+      description 'Dashboards and ad-hoc SQL for finance, risk and management on pseudonymised marts. Read-only warehouse role.'
+    }
+    dataCatalog = service 'Data Catalog & Lineage' {
+      #optional
+      technology '[Container: OpenMetadata]'
+      description 'Optional. Owners, definitions, classification (PII) and lineage of every mart.'
+    }
+  }
+
+  // ---- Ingestion ---------------------------------------------------------------
+  bank.platform.eventBus -[async]-> bank.data.ingestSvc 'Delivers all domain events (postings, payments, accounts, loans, cards, customers)' {
+    technology 'Kafka'
+  }
+  bank.data.ingestSvc -> bank.platform.schemaRegistry 'Resolves and validates event schemas' {
+    technology 'HTTPS'
+  }
+  bank.data.ingestSvc -> bank.data.rawEventArchive 'Archives raw events (Parquet, hourly)' {
+    technology 'S3 API (Object Lock)'
+  }
+  bank.data.ingestSvc -> bank.data.analyticsWarehouse 'Inserts raw facts, deduplicated on event_id' {
+    technology 'ClickHouse native'
+  }
+
+  // ---- Transformation -----------------------------------------------------------
+  bank.platform.eventBus -[async]-> bank.data.transformSvc 'Delivers BusinessDateClosed, GlDayClosed (start the daily run)' {
+    technology 'Kafka'
+  }
+  bank.data.transformSvc -> bank.data.analyticsWarehouse 'Builds marts, runs data tests and the Ledger / GL tie-out' {
+    technology 'ClickHouse native'
+  }
+  bank.data.transformSvc -> bank.data.rawEventArchive 'Replays raw events to rebuild the warehouse' {
+    technology 'S3 API'
+  }
+  bank.data.transformSvc -[async]-> bank.platform.eventBus 'Publishes MartPublished, TieOutFailed' {
+    technology 'Kafka'
+  }
+
+  // ---- Serving ---------------------------------------------------------------------
+  analyst -> bank.data.biPortal 'Views dashboards, runs ad-hoc queries' {
+    technology 'HTTPS (corporate network / VPN)'
+  }
+  bank.data.biPortal -> bank.channels.iam 'Authenticates staff (SSO, roles)' {
+    technology 'OIDC'
+  }
+  bank.data.biPortal -> bank.data.analyticsWarehouse 'Queries pseudonymised marts (read-only role)' {
+    technology 'ClickHouse HTTP'
+  }
+  bank.data.dataCatalog -> bank.data.analyticsWarehouse 'Harvests schemas, classification and lineage' {
+    technology 'ClickHouse native'
+  }
+  bank.data.analyticsWarehouse -> bank.platform.siem 'Ships query and access logs' {
+    technology 'Syslog / Kafka'
+  }
+}

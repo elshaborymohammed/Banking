@@ -1,0 +1,124 @@
+// =====================================================================
+// Domain: Risk & Compliance (C4 Level 2 containers)
+// R6: real-time fraud scoring and limit checks are synchronous and run
+//     before posting; fraud / AML analytics consume events.
+// =====================================================================
+
+model {
+
+  extend bank.risk {
+
+    // ---- Fraud & AML -------------------------------------------------
+    fraudSvc = service 'Fraud & AML Service' {
+      #regulatory
+      technology '[Container: Java 21 / Spring Boot + rules engine + ML scoring]'
+      description 'Real-time scoring (payments, card auths, logins), sanctions / PEP screening, AML transaction monitoring, case management.'
+    }
+    fraudFeatureStore = cache 'Fraud Feature Store' {
+      technology '[Container: Redis]'
+      description 'Velocity counters and behavioural features. Rebuildable from events; never the source of truth.'
+    }
+    fraudGraph = database 'Relationship Graph' {
+      #optional
+      technology '[Container: Neo4j]'
+      description 'Optional. Mule-account and network analysis for AML.'
+    }
+    fraudCaseDb = database 'Fraud & AML Case Database' {
+      #regulatory
+      technology '[Container: PostgreSQL]'
+      description 'Alerts, cases, decisions, STR drafts and screening results: the durable record.'
+    }
+
+    // ---- Limits --------------------------------------------------------
+    limitsSvc = service 'Limits Engine' {
+      #money
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Per-customer, per-channel and CBE regulatory limits (e.g. InstaPay daily caps). Atomic reserve / release.'
+    }
+    limitsDb = database 'Limits Database' {
+      technology '[Container: PostgreSQL]'
+      description 'Limit definitions, usage counters, reservations (idempotent).'
+    }
+
+    // ---- Audit trail -----------------------------------------------------
+    auditSvc = service 'Audit Trail Service' {
+      #regulatory
+      technology '[Container: Java 21 / Spring Boot (Kafka consumer)]'
+      description 'Captures every business event and staff action as a tamper-evident audit record (hash-chained).'
+    }
+    auditSearch = database 'Audit Search Index' {
+      technology '[Container: OpenSearch]'
+      description 'Searchable audit records for investigations (hot tier).'
+    }
+    auditArchive = objectstore 'Audit WORM Archive' {
+      #regulatory
+      technology '[Container: S3-compatible object storage, Object Lock (WORM)]'
+      description 'Immutable long-term retention to meet CBE record-keeping rules.'
+    }
+
+    // ---- Regulatory reporting -------------------------------------
+    regReportingSvc = service 'Regulatory Reporting Service' {
+      #regulatory
+      technology '[Container: Java 21 / Spring Boot]'
+      description 'Builds CBE prudential and statistical returns, AML / STR submissions and I-Score monthly data from the regulatory mart (ADR-0011). Report runs only after a passed Ledger tie-out.'
+    }
+    regReportingDb = database 'Regulatory Reporting Database' {
+      #regulatory
+      technology '[Container: PostgreSQL]'
+      description 'Report runs, submitted returns and acknowledgements, sign-off (maker-checker), re-submissions; idempotent per report and period.'
+    }
+  }
+
+  // ---- Fraud & AML -------------------------------------------------------
+  bank.risk.fraudSvc -> bank.risk.fraudFeatureStore 'Reads / updates features' {
+    technology 'RESP'
+  }
+  bank.risk.fraudSvc -> bank.risk.fraudGraph 'Queries relationship networks' {
+    technology 'Bolt'
+  }
+  bank.risk.fraudSvc -> bank.risk.fraudCaseDb 'Stores alerts, cases and decisions' {
+    technology 'JDBC'
+  }
+  bank.platform.eventBus -[async]-> bank.risk.fraudSvc 'Delivers postings, payments, logins for AML monitoring' {
+    technology 'Kafka'
+  }
+  bank.risk.fraudSvc -[async]-> bank.platform.eventBus 'Publishes FraudAlertRaised, StrFiled' {
+    technology 'Kafka (outbox)'
+  }
+
+  // ---- Limits -----------------------------------------------------------------
+  bank.risk.limitsSvc -> bank.risk.limitsDb 'Reserves / releases usage atomically' {
+    technology 'JDBC'
+  }
+  bank.platform.eventBus -[async]-> bank.risk.limitsSvc 'Delivers PostingReversed, PaymentFailed (to release reservations)' {
+    technology 'Kafka'
+  }
+
+  // ---- Audit -------------------------------------------------------------------
+  bank.platform.eventBus -[async]-> bank.risk.auditSvc 'Delivers all business and staff-action events' {
+    technology 'Kafka'
+  }
+  bank.risk.auditSvc -> bank.risk.auditSearch 'Indexes audit records' {
+    technology 'HTTPS'
+  }
+  bank.risk.auditSvc -> bank.risk.auditArchive 'Archives hash-chained batches' {
+    technology 'S3 API (Object Lock)'
+  }
+
+  // ---- Regulatory reporting -----------------------------------------------
+  bank.platform.eventBus -[async]-> bank.risk.regReportingSvc 'Delivers MartPublished, TieOutFailed (gate report runs per business date)' {
+    technology 'Kafka'
+  }
+  bank.risk.regReportingSvc -> bank.risk.regReportingDb 'Records runs, submissions and sign-off' {
+    technology 'JDBC'
+  }
+  bank.risk.regReportingSvc -> bank.data.analyticsWarehouse 'Reads the regulatory mart' {
+    technology 'ClickHouse native'
+  }
+  bank.risk.regReportingSvc -> cbe 'Submits prudential, statistical and AML reports' {
+    technology 'CBE reporting portal / SFTP'
+  }
+  bank.risk.regReportingSvc -> iscore 'Submits monthly credit data' {
+    technology 'SFTP'
+  }
+}

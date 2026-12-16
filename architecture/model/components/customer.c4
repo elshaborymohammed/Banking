@@ -1,0 +1,112 @@
+// =====================================================================
+// Customer & KYC Service: components (C4 Level 3), with database sharding.
+// ADR-0005:
+//   * Shard key customer_id (UUIDv7). bucket = murmur3(customer_id) mod 256.
+//   * 256 logical buckets mapped to 4 physical PostgreSQL clusters
+//     (64 buckets each). Resharding moves whole buckets; nothing is rehashed.
+//   * All rows of one customer live on one shard: single-shard ACID
+//     transactions, per-shard outbox, per-customer event order.
+//   * Lookups by National ID / mobile go through the unsharded Customer
+//     Directory (keyed-hash blind indexes), which also enforces uniqueness.
+// =====================================================================
+
+model {
+
+  extend bank.core.customerSvc {
+
+    customerApi = component 'Customer API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Onboarding, profile, KYC status. Every write carries an Idempotency-Key. Reads are addressed by customer_id.'
+    }
+
+    onboarding = component 'Onboarding Orchestrator' {
+      technology '[Component: Java saga, state persisted on the customer shard]'
+      description 'Reserve identity -> eKYC -> sanctions / PEP -> create customer -> confirm identity. Compensates by releasing the reservation.'
+    }
+
+    identityIndex = component 'Identity Index' {
+      technology '[Component: Java, HMAC-SHA256 blind index]'
+      description 'Finds or reserves a customer by National ID / mobile. Stores only keyed hashes; the key never leaves the HSM.'
+    }
+
+    shardRouter = component 'Shard Router' {
+      technology '[Component: Java, murmur3 bucket + cached shard map]'
+      description 'Maps customer_id -> bucket -> shard DataSource. Refreshes the shard map on version change; rejects writes to a bucket being moved.'
+    }
+
+    customerRepository = component 'Customer Repository' {
+      technology '[Component: Spring Data JDBC, one DataSource per shard]'
+      description 'Single-shard reads and writes. Writes the outbox row in the same transaction as the customer change.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher, one worker per shard]'
+      description 'Publishes the outbox of every shard in order, keyed by customer_id so the events of one customer stay ordered in Kafka.'
+    }
+
+    kycDocuments = component 'KYC Document Adapter' {
+      technology '[Component: Java, S3 client]'
+      description 'Stores ID images and liveness evidence under the customer_id prefix (object storage needs no sharding).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.core.customerSvc.customerApi -> bank.core.customerSvc.onboarding 'Starts / resumes onboarding' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.customerApi -> bank.core.customerSvc.customerRepository 'Reads / updates profile by customer_id' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.customerApi -> bank.core.customerSvc.identityIndex 'Looks up customer by National ID / mobile' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.onboarding -> bank.core.customerSvc.identityIndex 'Reserves / confirms / releases identity' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.onboarding -> bank.core.customerSvc.customerRepository 'Creates customer and saga state' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.onboarding -> bank.core.customerSvc.kycDocuments 'Stores ID evidence' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.customerRepository -> bank.core.customerSvc.shardRouter 'Resolves shard for customer_id' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.outboxRelay -> bank.core.customerSvc.shardRouter 'Enumerates shards' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores -----------------------------------------------------------
+  bank.core.customerSvc.customerRepository -> bank.core.customerDb 'Reads / writes one shard per transaction (customer rows + outbox)' {
+    technology 'JDBC'
+  }
+  bank.core.customerSvc.outboxRelay -> bank.core.customerDb 'Reads unsent outbox rows on every shard' {
+    technology 'JDBC'
+  }
+  bank.core.customerSvc.shardRouter -> bank.core.customerDirectoryDb 'Loads shard map (bucket -> cluster, map version)' {
+    technology 'JDBC'
+  }
+  bank.core.customerSvc.identityIndex -> bank.core.customerDirectoryDb 'Inserts / reads blind-index rows (UNIQUE constraint)' {
+    technology 'JDBC'
+  }
+  bank.core.customerSvc.identityIndex -> bank.platform.hsm 'Computes HMAC of National ID / mobile' {
+    technology 'PKCS#11'
+  }
+  bank.core.customerSvc.kycDocuments -> bank.core.kycDocStore 'Stores ID images and liveness evidence' {
+    technology 'S3 API'
+  }
+
+  // ---- Other services and external systems -------------------------------
+  bank.core.customerSvc.onboarding -> ekycProvider 'Verifies National ID, OCR and liveness' {
+    technology 'HTTPS'
+  }
+  bank.core.customerSvc.onboarding -> bank.risk.fraudSvc 'Screens sanctions / PEP lists' {
+    technology 'gRPC'
+  }
+  bank.core.customerSvc.onboarding -> bank.supporting.workflowSvc 'Opens manual KYC review task' {
+    technology 'HTTPS / JSON'
+  }
+  bank.core.customerSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes CustomerOnboarded, KycStatusChanged (key = customer_id)' {
+    technology 'Kafka (idempotent producer)'
+  }
+}

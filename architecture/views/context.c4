@@ -1,0 +1,36 @@
+// =====================================================================
+// Level 1: System Context (top level of the navigator; the landing view)
+// =====================================================================
+
+views {
+
+  view index {
+    title 'L1 · System Context: Banking Platform'
+    description '
+      Who uses the Banking Platform and which external systems it depends on.
+      Payment switches and card schemes are grouped; see the Platform view for each one.
+    '
+
+    include
+      customer,
+      opsStaff,
+      complianceOfficer,
+      analyst,
+      bank,
+      cbe,
+      paymentNetworks,
+      cardSchemes,
+      iscore,
+      ekycProvider,
+      messaging,
+      cdn,
+      legacyCore
+
+    style bank {
+      color primary
+    }
+
+    autoLayout TopBottom
+  }
+
+}

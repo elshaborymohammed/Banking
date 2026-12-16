@@ -1,0 +1,14 @@
+.DS_Store
+
+# Gradle (includes the Node.js downloaded by the node-gradle plugin)
+.gradle/
+build/
+*/build/
+
+# npm
+node_modules/
+*/node_modules/
+
+#IntelljJ IDEA
+.idea
+
