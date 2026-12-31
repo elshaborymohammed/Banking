@@ -1,0 +1,56 @@
+// =====================================================================
+// Level 2: Container views, Risk & compliance.
+// Containers from other domains appear only when they are direct neighbours;
+// a collapsed domain box stands in for "anything in that domain".
+// =====================================================================
+
+views 'L2 · Containers' {
+
+  view riskRealtime {
+    title 'Risk: Fraud, AML & Limits'
+    description 'Synchronous pre-posting checks (R6) plus event-driven AML monitoring, including login events from IAM. Redis holds features only; cases live in PostgreSQL. STRs are filed directly from here (ADR-0016).'
+
+    include
+      bank.core.customerSvc,
+      bank.core.paymentsSvc,
+      bank.core.cardsSvc,
+      bank.risk.fraudSvc,
+      bank.risk.fraudFeatureStore,
+      bank.risk.fraudGraph,
+      bank.risk.fraudCaseDb,
+      bank.risk.limitsSvc,
+      bank.risk.limitsDb,
+      bank.channels.iam,
+      bank.platform.eventBus,
+      cbe
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.paymentsSvc -> bank.channels.iam,
+      bank.platform.eventBus -> bank.core.customerSvc
+
+    autoLayout TopBottom
+  }
+
+  view riskOversight {
+    title 'Risk: Audit trail & Regulatory reporting'
+    description 'Event-sourced audit (OpenSearch + WORM) and CBE / I-Score reporting from the regulatory mart of the Analytics Warehouse (ADR-0011). National IDs for I-Score come from Customer, never from the warehouse (ADR-0016).'
+
+    include
+      bank.platform.eventBus,
+      bank.risk.auditSvc,
+      bank.risk.auditSearch,
+      bank.risk.auditArchive,
+      bank.risk.regReportingSvc,
+      bank.risk.regReportingDb,
+      bank.data.analyticsWarehouse,
+      bank.core.customerSvc,
+      cbe,
+      iscore
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.customerSvc -> bank.platform.eventBus,
+      bank.platform.eventBus -> bank.core.customerSvc
+
+    autoLayout TopBottom
+  }
+}

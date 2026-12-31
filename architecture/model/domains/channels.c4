@@ -12,7 +12,7 @@ model {
     }
 
     webApp = webapp 'Internet Banking Web App' {
-      technology '[Container: TypeScript / React SPA]'
+      technology '[Container: TypeScript / Angular SPA]'
       description 'Retail internet banking in Arabic (RTL) and English.'
     }
 
@@ -22,8 +22,14 @@ model {
     }
 
     backofficePortal = webapp 'Back-office Portal' {
-      technology '[Container: TypeScript / React SPA]'
+      technology '[Container: TypeScript / Angular SPA]'
       description 'Staff portal: KYC review, case management, maker-checker approvals, recon breaks.'
+    }
+
+    waf = service 'WAF & Anti-DDoS' {
+      #security
+      technology '[Container: WAF appliance (e.g. F5 Advanced WAF) + ISP volumetric scrubbing]'
+      description 'Only internet entry point. TLS termination, OWASP / API attack rules, bot and credential-stuffing defence, geo and rate limits.'
     }
 
     apiGateway = service 'API Gateway' {
@@ -34,13 +40,13 @@ model {
     iam = service 'Identity & Access Management' {
       #pii
       technology '[Container: Keycloak (OIDC / OAuth 2.1)]'
-      description 'Customer and staff identities, MFA / OTP, device binding, sessions, RBAC for staff.'
+      description 'Customer and staff identities, MFA / OTP, device binding, payment signature checks, sessions, RBAC for staff.'
     }
 
     iamDb = database 'IAM Database' {
       #pii
       technology '[Container: PostgreSQL]'
-      description 'Identities, credentials, device registrations, consents.'
+      description 'Identities, credentials, device registrations (public key, push token), OAuth consents, event outbox.'
     }
 
     iamCache = cache 'Session Cache' {
@@ -64,7 +70,7 @@ model {
   }
 
   // ---- Channels -> edge -----------------------------------------------
-  // Internet traffic enters through the WAF only (see /model/domains/security.c4)
+  // Internet traffic enters through the WAF only
   bank.channels.mobileApp -> bank.channels.waf 'Calls APIs' {
     technology 'HTTPS / JSON, TLS 1.3, certificate pinning'
   }
@@ -79,6 +85,18 @@ model {
   }
   cdn -> bank.channels.waf 'Fetches assets from origin on cache miss' {
     technology 'HTTPS, origin auth header, CDN IP allow-list'
+  }
+  bank.channels.waf -> bank.channels.apiGateway 'Forwards filtered API traffic' {
+    technology 'HTTPS, mTLS'
+  }
+  bank.channels.waf -> bank.channels.staticOrigin 'Forwards index.html and origin fetches' {
+    technology 'HTTPS'
+  }
+  bank.channels.waf -> bank.channels.iam 'Forwards OIDC login flows' {
+    technology 'HTTPS'
+  }
+  bank.channels.waf -> bank.platform.siem 'Streams attack, bot and rate-limit events' {
+    technology 'Syslog / CEF'
   }
   bank.channels.backofficePortal -> bank.channels.apiGateway 'Calls staff APIs (internal ingress only, never internet-exposed)' {
     technology 'HTTPS / JSON, corporate network'
@@ -101,30 +119,70 @@ model {
   bank.channels.iam -> bank.channels.iamCache 'Stores sessions, OTP counters' {
     technology 'RESP'
   }
-  bank.channels.iam -> messaging 'Sends OTP' {
+  bank.channels.iam -> messaging 'Sends OTP and payment approval requests (push)' {
     technology 'HTTPS'
+  }
+
+  // ---- IAM: devices, staff directory, keys, monitoring (ADR-0006, ADR-0008) ---
+  bank.channels.mobileApp -> deviceAttestation 'Requests integrity token' {
+    technology 'Play Integrity / App Attest SDK'
+  }
+  bank.channels.iam -> deviceAttestation 'Verifies integrity token at login and device binding' {
+    technology 'HTTPS'
+  }
+  bank.channels.iam -> bank.platform.siem 'Sends authentication and device-binding events' {
+    technology 'Syslog / CEF'
+  }
+  bank.channels.iam -> corporateDirectory 'Federates staff identities and groups' {
+    technology 'LDAPS / Kerberos'
+  }
+  bank.channels.iam -> bank.platform.secretsVault 'Fetches DB credentials and certificates' {
+    technology 'HTTPS (Kubernetes auth)'
+  }
+  bank.channels.iam -> bank.platform.hsm 'Signs tokens with HSM-held keys' {
+    technology 'PKCS#11'
+  }
+  bank.channels.iam -[async]-> bank.platform.eventBus 'Publishes LoginSucceeded, LoginFailed, DeviceBound' {
+    technology 'Kafka (outbox, Keycloak event listener)'
   }
 
   // ---- Gateway routes to domain services -------------------------------
   bank.channels.apiGateway -> bank.core.customerSvc.customerApi 'Routes onboarding / profile' {
     technology 'HTTPS / JSON'
   }
-  bank.channels.apiGateway -> bank.core.accountsSvc 'Routes account / balance queries' {
+  bank.channels.apiGateway -> bank.core.accountsSvc.accountApi 'Routes account / balance queries' {
     technology 'HTTPS / JSON'
   }
   bank.channels.apiGateway -> bank.core.paymentsSvc.paymentApi 'Routes transfers (Idempotency-Key header)' {
     technology 'HTTPS / JSON'
   }
-  bank.channels.apiGateway -> bank.core.cardsSvc 'Routes card management' {
+  bank.channels.apiGateway -> bank.core.cardsSvc.cardApi 'Routes card management' {
     technology 'HTTPS / JSON'
   }
-  bank.channels.apiGateway -> bank.core.lendingSvc 'Routes loan applications' {
+  bank.channels.apiGateway -> bank.core.lendingSvc.loanApi 'Routes loan applications' {
     technology 'HTTPS / JSON'
   }
-  bank.channels.apiGateway -> bank.supporting.workflowSvc 'Routes staff tasks and approvals' {
+  bank.channels.apiGateway -> bank.supporting.workflowSvc.taskApi 'Routes staff tasks and approvals' {
     technology 'HTTPS / JSON'
   }
-  bank.channels.apiGateway -> bank.risk.fraudSvc 'Routes case management' {
+  bank.channels.apiGateway -> bank.supporting.documentSvc.documentApi 'Routes statement and contract downloads' {
+    technology 'HTTPS / JSON'
+  }
+
+  // Staff only: accepted from the internal ingress, never through the WAF
+  bank.channels.apiGateway -> bank.risk.fraudSvc.caseApi 'Routes case management' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.risk.regReportingSvc.reportApi 'Routes report review and sign-off' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.risk.limitsSvc.policyApi 'Routes limit changes' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.risk.auditSvc.searchApi 'Routes audit searches' {
+    technology 'HTTPS / JSON'
+  }
+  bank.channels.apiGateway -> bank.core.productSvc.adminApi 'Routes product changes' {
     technology 'HTTPS / JSON'
   }
 }

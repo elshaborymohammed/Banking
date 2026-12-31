@@ -1,0 +1,73 @@
+// =====================================================================
+// General Ledger Service: components (C4 Level 3)
+// Accounting view of the bank, derived from Ledger postings. It never
+// changes customer balances. An unmapped posting goes to a suspense
+// account, so the trial balance always balances.
+// =====================================================================
+
+model {
+
+  extend bank.supporting.glSvc {
+
+    postingConsumer = component 'Posting Event Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Reads PostingCommitted, PostingReversed and BusinessDateClosed. Drops duplicates by event_id.'
+    }
+
+    mappingEngine = component 'Account Mapping Engine' {
+      technology '[Component: Java rules]'
+      description 'Maps product, account type and transaction type to the chart of accounts. Rules are effective-dated.'
+    }
+
+    aggregator = component 'GL Balance Aggregator' {
+      technology '[Component: Java]'
+      description 'Adds up debits and credits per GL account and business date.'
+    }
+
+    glDayClose = component 'GL Day Close' {
+      technology '[Component: Java]'
+      description 'Waits until the GL has every posting of the date: its entry count, debits and credits match the Ledger control totals. Then checks that the trial balance is zero, locks the date and publishes GlDayClosed. Alerts if they do not match in time (ADR-0017).'
+    }
+
+    repository = component 'GL Repository' {
+      technology '[Component: Spring Data JDBC]'
+      description 'Chart of accounts, mapping rules, GL balances and outbox rows.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order; marks rows sent (ADR-0003).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.supporting.glSvc.postingConsumer -> bank.supporting.glSvc.mappingEngine 'Passes postings' {
+    technology 'in-process'
+  }
+  bank.supporting.glSvc.postingConsumer -> bank.supporting.glSvc.glDayClose 'Passes BusinessDateClosed with control totals' {
+    technology 'in-process'
+  }
+  bank.supporting.glSvc.mappingEngine -> bank.supporting.glSvc.aggregator 'Passes mapped lines' {
+    technology 'in-process'
+  }
+  bank.supporting.glSvc.mappingEngine -> bank.supporting.glSvc.repository 'Reads mapping rules' {
+    technology 'in-process'
+  }
+  bank.supporting.glSvc.aggregator -> bank.supporting.glSvc.repository 'Updates GL balances' {
+    technology 'in-process'
+  }
+  bank.supporting.glSvc.glDayClose -> bank.supporting.glSvc.repository 'Reads trial balance, locks the date' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.supporting.glSvc.repository -> bank.supporting.glDb 'Writes GL balances' {
+    technology 'JDBC'
+  }
+  bank.supporting.glSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes GlDayClosed' {
+    technology 'Kafka (outbox)'
+  }
+  bank.supporting.glSvc.outboxRelay -> bank.supporting.glDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+}

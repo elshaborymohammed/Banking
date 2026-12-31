@@ -1,0 +1,78 @@
+// =====================================================================
+// Limits Engine: components (C4 Level 3)
+// Usage is reserved before posting and released if the payment fails.
+// Reserve and release are atomic and idempotent, so parallel payments
+// cannot exceed a limit together.
+// =====================================================================
+
+model {
+
+  extend bank.risk.limitsSvc {
+
+    limitsApi = component 'Limits API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Reserve usage or check a limit. Every reservation carries an idempotency key.'
+    }
+
+    policyApi = component 'Limit Policy API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Staff view and change limit definitions. A second person approves each change before it applies.'
+    }
+
+    policyResolver = component 'Limit Policy Resolver' {
+      technology '[Component: Java rules]'
+      description 'Finds the limits that apply: customer, channel, product and CBE regulatory caps. The strictest one wins.'
+    }
+
+    reservationManager = component 'Reservation Manager' {
+      technology '[Component: Java domain model]'
+      description 'Reserves usage only if every applicable limit still has room; releases a reservation once.'
+    }
+
+    eventConsumer = component 'Release Event Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Releases usage when a payment fails or a posting is reversed.'
+    }
+
+    repository = component 'Limits Repository' {
+      technology '[Component: Spring Data JDBC, conditional update]'
+      description 'Checks and increments a counter in a single SQL statement. Writes the outbox row in the same transaction as a policy change.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order; marks rows sent (ADR-0003).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.risk.limitsSvc.limitsApi -> bank.risk.limitsSvc.reservationManager 'Requests reservation' {
+    technology 'in-process'
+  }
+  bank.risk.limitsSvc.reservationManager -> bank.risk.limitsSvc.policyResolver 'Resolves applicable limits' {
+    technology 'in-process'
+  }
+  bank.risk.limitsSvc.eventConsumer -> bank.risk.limitsSvc.reservationManager 'Requests release' {
+    technology 'in-process'
+  }
+  bank.risk.limitsSvc.policyApi -> bank.risk.limitsSvc.repository 'Stores proposed and approved limit changes' {
+    technology 'in-process'
+  }
+  bank.risk.limitsSvc.policyResolver -> bank.risk.limitsSvc.repository 'Reads limit definitions' {
+    technology 'in-process'
+  }
+  bank.risk.limitsSvc.reservationManager -> bank.risk.limitsSvc.repository 'Reserves / releases usage' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.risk.limitsSvc.repository -> bank.risk.limitsDb 'Reserves / releases usage atomically' {
+    technology 'JDBC'
+  }
+  bank.risk.limitsSvc.outboxRelay -> bank.risk.limitsDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+  bank.risk.limitsSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes LimitPolicyChanged' {
+    technology 'Kafka (outbox)'
+  }
+}

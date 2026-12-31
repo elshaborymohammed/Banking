@@ -29,11 +29,16 @@ model {
     description 'Finance, risk and management reporting: dashboards and ad-hoc analysis on pseudonymised marts.'
   }
 
+  socAnalyst = staff 'Security Operations (SOC) Analyst' {
+    technology '[Person: bank staff]'
+    description '24x7 monitoring, triage and incident response. Separate from operations and compliance (segregation of duties).'
+  }
+
   // ---- External systems -----------------------------------------------
   cbe = externalSystem 'Central Bank of Egypt (CBE)' {
     #regulatory
     technology '[Software System: external]'
-    description 'Regulator. Receives prudential, AML (EMLCU) and statistical reports.'
+    description 'Regulator. Receives prudential and statistical reports. Suspicious transaction reports go to the AML unit (EMLCU).'
   }
 
   paymentNetworks = externalSystem 'Egyptian Payment Infrastructure' {
@@ -74,6 +79,12 @@ model {
     }
   }
 
+  cardBureau = externalSystem 'Card Personalisation Bureau' {
+    #pci
+    technology '[Software System: external, PCI-certified]'
+    description 'Produces physical cards: prints them, encodes the chip and posts them to customers.'
+  }
+
   iscore = externalSystem 'I-Score' {
     technology '[Software System: external]'
     description 'Egyptian credit bureau. Credit reports and monthly data submission.'
@@ -98,5 +109,17 @@ model {
   legacyCore = externalSystem 'Legacy Core Banking' {
     technology '[Software System: external, legacy]'
     description 'Existing core (if any). Source of migrated accounts and balances during coexistence.'
+  }
+
+  corporateDirectory = externalSystem 'Corporate Directory' {
+    #security
+    technology '[Software System: external, Active Directory]'
+    description 'Workforce identities, joiner-mover-leaver process, group membership for staff RBAC.'
+  }
+
+  deviceAttestation = externalSystem 'Device Attestation Services' {
+    #security
+    technology '[Software System: external, Google Play Integrity / Apple App Attest]'
+    description 'Proves the request comes from the genuine, unmodified banking app on a non-rooted device.'
   }
 }

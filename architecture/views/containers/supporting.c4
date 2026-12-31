@@ -1,0 +1,68 @@
+// =====================================================================
+// Level 2: Container views, Supporting services.
+// Containers from other domains appear only when they are direct neighbours;
+// a collapsed domain box stands in for "anything in that domain".
+// =====================================================================
+
+views 'L2 · Containers' {
+
+  view supportingOps {
+    title 'Supporting: Reconciliation, End-of-day & GL'
+    description 'Settlement reconciliation against switch files, business-date close and GL feeds. The Ledger publishes BusinessDateClosed with control totals, and the GL closes only when it matches them (ADR-0017).'
+
+    include
+      bank.platform.paymentSwitchAcl,
+      bank.platform.cardSwitchAcl,
+      bank.platform.eventBus,
+      bank.supporting.reconSvc,
+      bank.supporting.reconDb,
+      bank.supporting.eodBatch,
+      bank.supporting.eodDb,
+      bank.supporting.glSvc,
+      bank.supporting.glDb,
+      bank.supporting.workflowSvc,
+      bank.core.ledgerSvc,
+      bank.core.lendingSvc
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.lendingSvc -> bank.platform.eventBus,
+      bank.core.lendingSvc -> bank.supporting.workflowSvc,
+      bank.core.lendingSvc -> bank.core.ledgerSvc,
+      bank.platform.eventBus -> bank.core.lendingSvc,
+      bank.supporting.workflowSvc -> bank.platform.eventBus
+
+
+    autoLayout TopBottom
+  }
+
+  view supportingEngagement {
+    title 'Supporting: Notifications, Documents & Workflow'
+    description 'Customer communication, document generation and human-task workflow. Contact details come from Customer, statement lines from the Ledger, and decisions return as TaskCompleted.'
+
+    include
+      bank.channels.apiGateway,
+      bank.platform.eventBus,
+      bank.supporting.notificationSvc,
+      bank.supporting.notificationDb,
+      bank.supporting.documentSvc,
+      bank.supporting.documentStore,
+      bank.supporting.workflowSvc,
+      bank.supporting.workflowDb,
+      bank.core.customerSvc,
+      bank.core.lendingSvc,
+      bank.core.ledgerSvc,
+      messaging
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.core.customerSvc,
+      bank.channels.apiGateway -> bank.core.lendingSvc,
+      bank.core.lendingSvc -> bank.core.customerSvc,
+      bank.core.lendingSvc -> bank.core.ledgerSvc,
+      bank.core.ledgerSvc -> bank.platform.eventBus,
+      bank.core.customerSvc -> bank.platform.eventBus,
+      bank.core.lendingSvc -> bank.platform.eventBus
+
+
+    autoLayout TopBottom
+  }
+}

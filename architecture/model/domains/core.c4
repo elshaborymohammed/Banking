@@ -95,6 +95,17 @@ model {
       description 'Low-latency open-to-buy and card status cache, rebuilt from the database.'
     }
 
+    cardVault = service 'Card Tokenization Vault' {
+      #security #pci
+      technology '[Container: Java 21 / Spring Boot, in the PCI DSS cardholder data environment]'
+      description 'Generates card numbers and is their only store. Issues format-preserving tokens; detokenizes only for the card switch adapter and card production (ADR-0007, ADR-0014).'
+    }
+    cardVaultDb = database 'Card Vault Database' {
+      #security #pci
+      technology '[Container: PostgreSQL, PAN encrypted with HSM-held keys]'
+      description 'Token <-> encrypted PAN mapping, PIN verification values, key version per record for re-encryption.'
+    }
+
     // ---- Lending -----------------------------------------------------------
     lendingSvc = service 'Lending Service' {
       #money
@@ -108,83 +119,23 @@ model {
     }
   }
 
-  // Customer & KYC relationships are declared on its components: see /model/components/customer.c4
-
-  // ---- Product catalog -------------------------------------------------
-  bank.core.productSvc -> bank.core.productDb 'Reads / writes product versions' {
-    technology 'JDBC'
-  }
-  bank.core.productSvc -[async]-> bank.platform.eventBus 'Publishes ProductVersionPublished' {
-    technology 'Kafka (outbox)'
-  }
-
   // ---- Accounts ------------------------------------------------------------
-  bank.core.accountsSvc -> bank.core.accountsDb 'Reads / writes accounts' {
-    technology 'JDBC'
-  }
-  bank.core.accountsSvc -> bank.core.productSvc 'Reads product terms' {
-    technology 'gRPC'
-  }
-  bank.core.accountsSvc -> bank.core.ledgerSvc.queryApi 'Opens ledger accounts, reads balances' {
-    technology 'gRPC'
-  }
-  bank.core.accountsSvc -> bank.platform.legacyCoreAcl 'Reads legacy accounts during coexistence' {
-    technology 'gRPC'
-  }
-  bank.platform.eventBus -[async]-> bank.core.accountsSvc 'Delivers CustomerOnboarded' {
+  bank.platform.eventBus -[async]-> bank.core.accountsSvc.customerEvents 'Delivers CustomerOnboarded' {
     technology 'Kafka'
   }
-  bank.core.accountsSvc -[async]-> bank.platform.eventBus 'Publishes AccountOpened, AccountStatusChanged' {
-    technology 'Kafka (outbox)'
+
+  // ---- Approval decisions from Workflow ------------------------------------
+  bank.platform.eventBus -[async]-> bank.core.customerSvc.taskEvents 'Delivers TaskCompleted (KYC review)' {
+    technology 'Kafka'
+  }
+  bank.platform.eventBus -[async]-> bank.core.lendingSvc.taskEvents 'Delivers TaskCompleted (credit approval)' {
+    technology 'Kafka'
   }
 
-  // Ledger relationships: see /model/components/ledger.c4
-
-  // Payments relationships: see /model/components/payments.c4
-
-  // ---- Cards -----------------------------------------------------------------
-  bank.platform.cardSwitchAcl -> bank.core.cardsSvc 'Forwards authorization and clearing requests' {
-    technology 'gRPC'
-  }
-  bank.core.cardsSvc -> bank.core.cardsDb 'Reads / writes cards and authorizations' {
-    technology 'JDBC'
-  }
-  bank.core.cardsSvc -> bank.core.cardsCache 'Reads open-to-buy and card status' {
-    technology 'RESP'
-  }
-  bank.core.cardsSvc -> bank.platform.hsm 'Verifies PIN, CVV and ARQC' {
-    technology 'TCP (host command set)'
-  }
-  bank.core.cardsSvc -> bank.risk.fraudSvc 'Scores authorization (sync)' {
-    technology 'gRPC'
-  }
-  bank.core.cardsSvc -> bank.risk.limitsSvc 'Checks card and channel limits (sync)' {
-    technology 'gRPC'
-  }
-  bank.core.cardsSvc -> bank.core.ledgerSvc.postingApi 'Posts authorization holds and clearing (idempotent)' {
-    technology 'gRPC'
-  }
-  bank.core.cardsSvc -[async]-> bank.platform.eventBus 'Publishes CardIssued, AuthorizationDecided, ClearingPosted' {
-    technology 'Kafka (outbox)'
+  // ---- Secrets (ADR-0006) ----------------------------------------------------
+  bank.core -> bank.platform.secretsVault 'Fetch short-lived DB credentials and mTLS certificates' {
+    technology 'HTTPS (Kubernetes auth)'
   }
 
-  // ---- Lending -------------------------------------------------------------
-  bank.core.lendingSvc -> bank.core.lendingDb 'Reads / writes applications and contracts' {
-    technology 'JDBC'
-  }
-  bank.core.lendingSvc -> bank.core.productSvc 'Reads loan product terms' {
-    technology 'gRPC'
-  }
-  bank.core.lendingSvc -> iscore 'Pulls credit reports' {
-    technology 'HTTPS'
-  }
-  bank.core.lendingSvc -> bank.supporting.workflowSvc 'Opens credit approval tasks' {
-    technology 'HTTPS / JSON'
-  }
-  bank.core.lendingSvc -> bank.core.ledgerSvc.postingApi 'Posts disbursements, repayments and interest (idempotent)' {
-    technology 'gRPC'
-  }
-  bank.core.lendingSvc -[async]-> bank.platform.eventBus 'Publishes LoanDisbursed, InstalmentDue, LoanInArrears' {
-    technology 'Kafka (outbox)'
-  }
+  // Relationships that start in a microservice are declared on its components: see /model/components
 }

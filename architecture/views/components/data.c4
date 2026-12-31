@@ -1,0 +1,45 @@
+// =====================================================================
+// Level 3: Component views, Data & analytics.
+// Each shows one service with its direct neighbours as closed containers.
+// =====================================================================
+
+views 'L3 · Components / Data & Analytics' {
+
+  view ingestComponents of bank.data.ingestSvc {
+    title 'Warehouse Ingestion Service'
+    description '
+      An event is acknowledged to Kafka only after it is in both the archive and the warehouse. A crash means a
+      repeat, and repeats are removed by event_id (ADR-0011).
+    '
+
+    include
+      bank.data.ingestSvc,
+      bank.data.ingestSvc.*,
+      bank.platform.eventBus,
+      bank.platform.schemaRegistry,
+      bank.data.rawEventArchive,
+      bank.data.analyticsWarehouse
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.platform.eventBus -> bank.platform.schemaRegistry
+
+    autoLayout TopBottom
+  }
+
+  view transformComponents of bank.data.transformSvc {
+    title 'Transformation & Orchestration'
+    description '
+      Marts are published for a business date only when the data tests and the Ledger / GL tie-out pass.
+      Otherwise consumers keep the previous version (ADR-0011).
+    '
+
+    include
+      bank.data.transformSvc,
+      bank.data.transformSvc.*,
+      bank.platform.eventBus,
+      bank.data.analyticsWarehouse,
+      bank.data.rawEventArchive
+
+    autoLayout TopBottom
+  }
+}

@@ -1,0 +1,39 @@
+// =====================================================================
+// Legacy Core Adapter (ACL): components (C4 Level 3)
+// Keeps legacy formats and codes out of the new services (rule 7).
+// Read-only, and removed when the migration is complete.
+// =====================================================================
+
+model {
+
+  extend bank.platform.legacyCoreAcl {
+
+    accountApi = component 'Legacy Account API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Returns legacy accounts and balances in the platform\'s own model.'
+    }
+
+    translator = component 'Model Translator' {
+      technology '[Component: Java]'
+      description 'Maps legacy account numbers, product codes, statuses and encodings.'
+    }
+
+    legacyClient = component 'Legacy Core Client' {
+      technology '[Component: Java, vendor API / JDBC, Resilience4j]'
+      description 'Read-only access with timeouts, a circuit breaker and a call limit that protects the legacy core.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.platform.legacyCoreAcl.accountApi -> bank.platform.legacyCoreAcl.translator 'Requests account' {
+    technology 'in-process'
+  }
+  bank.platform.legacyCoreAcl.translator -> bank.platform.legacyCoreAcl.legacyClient 'Reads legacy record' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.platform.legacyCoreAcl.legacyClient -> legacyCore 'Reads accounts and balances' {
+    technology 'Vendor API / DB views'
+  }
+}

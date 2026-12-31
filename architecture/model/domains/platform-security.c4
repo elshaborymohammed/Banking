@@ -1,0 +1,125 @@
+// =====================================================================
+// Domain: Platform, shared security services (C4 Level 2 containers)
+// Secrets, SIEM, privileged access, database monitoring and recovery.
+// Security is not a bounded context: a control that belongs to one
+// domain is declared there (WAF and IAM in channels.c4, card vault in
+// core.c4, Ledger seals in ledger.c4). See /doc/SECURITY.md.
+// =====================================================================
+
+model {
+
+  extend bank.platform {
+
+    // ---- Secrets, monitoring and privileged access (ADR-0006) --------------
+    secretsVault = service 'Secrets & Certificate Manager' {
+      #security
+      technology '[Container: HashiCorp Vault, HSM auto-unseal]'
+      description 'Short-lived database credentials per service, internal PKI for mTLS certificates, encryption-as-a-service. No static passwords in config.'
+    }
+
+    siem = service 'SIEM' {
+      #security
+      technology '[Container: SIEM platform (e.g. IBM QRadar / Splunk ES), on-prem]'
+      description 'Correlates security events from edge, IAM, PAM, audit and infrastructure; detection rules and SOC case management.'
+    }
+
+    pam = service 'Privileged Access Management' {
+      #security
+      technology '[Container: PAM suite (e.g. CyberArk), session recording]'
+      description 'The only path for humans to production hosts and databases: just-in-time, MFA, approved, recorded.'
+    }
+
+    // ---- Database activity monitoring --------------------------------------
+    dbActivityMonitor = service 'Database Activity Monitoring' {
+      #security
+      technology '[Container: DAM (e.g. IBM Guardium / Imperva), agents on database hosts]'
+      description 'Independent record of every privileged and direct query on sensitive databases, including DBA sessions. Blocks or alerts on DML against append-only tables.'
+    }
+
+    // ---- Cyber recovery vault (ADR-0010) -----------------------------------
+    backupVault = service 'Cyber Recovery Vault' {
+      #security
+      technology '[Container: backup platform with immutable (object-lock) storage, isolated network]'
+      description 'Pulls encrypted backups through a one-way, time-windowed link; production admins have no credentials here. Copies are immutable for the retention period and scanned before restore.'
+    }
+  }
+
+  // ---- Secrets and keys --------------------------------------------------------
+  bank.platform.secretsVault -> bank.platform.hsm 'Auto-unseal and root CA keys' {
+    technology 'PKCS#11'
+  }
+
+  // ---- Monitoring --------------------------------------------------------------
+  socAnalyst -> bank.platform.siem 'Triages alerts, runs investigations' {
+    technology 'HTTPS'
+  }
+
+  // ---- Privileged access -------------------------------------------------------
+  opsStaff -> bank.platform.pam 'Requests privileged access to hosts and databases (MFA, approval)' {
+    technology 'HTTPS'
+  }
+  bank.platform.pam -> corporateDirectory 'Authenticates administrators' {
+    technology 'LDAPS'
+  }
+  bank.platform.pam -> bank.core 'Brokers recorded admin sessions to servers and databases' {
+    technology 'SSH / database protocols (proxied)'
+  }
+  bank.platform.pam -> bank.platform.siem 'Sends session and approval logs' {
+    technology 'Syslog / CEF'
+  }
+
+  // ---- Database activity monitoring ---------------------------------------
+  bank.platform.dbActivityMonitor -> bank.core.ledgerDb 'Monitors all queries; alerts on UPDATE / DELETE of journal' {
+    technology 'DAM agent'
+  }
+  bank.platform.dbActivityMonitor -> bank.core.cardVaultDb 'Monitors all queries' {
+    technology 'DAM agent'
+  }
+  bank.platform.dbActivityMonitor -> bank.core.customerDb 'Monitors bulk reads of PII' {
+    technology 'DAM agent'
+  }
+  bank.platform.dbActivityMonitor -> bank.platform.siem 'Sends database activity alerts' {
+    technology 'Syslog / CEF'
+  }
+
+  // ---- Cyber recovery vault ------------------------------------------------
+  bank.platform.backupVault -> bank.core.ledgerDb 'Pulls encrypted backups (vault initiates; production cannot reach the vault)' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.core.customerDb 'Pulls encrypted backups' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.core.customerDirectoryDb 'Pulls encrypted backups' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.core.accountsDb 'Pulls encrypted backups' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.core.paymentsDb 'Pulls encrypted backups' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.core.cardsDb 'Pulls encrypted backups' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.core.lendingDb 'Pulls encrypted backups' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.channels.iamDb 'Pulls encrypted backups' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.core.cardVaultDb 'Pulls backups with encrypted PANs into a separate PCI segment' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.platform.secretsVault 'Pulls encrypted snapshots (needed first in a rebuild)' {
+    technology 'Vault snapshot, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.platform.pam 'Pulls encrypted configuration backups (needed first in a rebuild)' {
+    technology 'Backup agent, one-way firewall rule'
+  }
+  bank.platform.backupVault -> bank.risk.auditArchive 'Pulls audit archive copies' {
+    technology 'S3 replication, object lock'
+  }
+  bank.platform.backupVault -> bank.platform.siem 'Sends backup integrity and anomaly alerts' {
+    technology 'Syslog / CEF'
+  }
+}

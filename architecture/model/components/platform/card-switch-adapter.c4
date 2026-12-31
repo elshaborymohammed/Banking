@@ -1,0 +1,81 @@
+// =====================================================================
+// Card Switch Adapter (ACL): components (C4 Level 3)
+// Hides ISO 8583 from the Cards Service (rule 7). It runs in the PCI
+// cardholder data environment, because scheme messages carry clear
+// PANs. PIN, CVV and ARQC are checked here for the same reason: the
+// checks need the PAN, and only a token may leave the CDE (ADR-0014).
+// =====================================================================
+
+model {
+
+  extend bank.platform.cardSwitchAcl {
+
+    isoEndpoint = component 'ISO 8583 Endpoint' {
+      technology '[Component: jPOS channel, one per scheme]'
+      description 'Holds scheme connections: sign-on, echo and message parsing.'
+    }
+
+    cardCrypto = component 'Card Cryptography Adapter' {
+      technology '[Component: Java, payShield host commands]'
+      description 'Checks MAC, PIN, CVV and ARQC in the HSM; creates the response cryptogram (ARPC) and MAC. Passes on only pass / fail results.'
+    }
+
+    translator = component 'Message Translator' {
+      technology '[Component: Java]'
+      description 'Turns ISO 8583 messages into the bank\'s own model and back. Replaces the PAN with a token and adds the check results.'
+    }
+
+    standIn = component 'Stand-in Processor' {
+      technology '[Component: Java rules]'
+      description 'Answers low-risk authorizations below a floor limit while Cards is unavailable. Stores each decision before replying, then sends it to Cards as an advice until Cards confirms.'
+    }
+
+    clearingIntake = component 'Clearing File Processor' {
+      technology '[Component: Java]'
+      description 'Receives scheme clearing files, replaces every PAN with its token and passes them to reconciliation.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.platform.cardSwitchAcl.isoEndpoint -> bank.platform.cardSwitchAcl.cardCrypto 'Checks MAC, PIN, CVV and ARQC' {
+    technology 'in-process'
+  }
+  bank.platform.cardSwitchAcl.isoEndpoint -> bank.platform.cardSwitchAcl.translator 'Passes parsed messages' {
+    technology 'in-process'
+  }
+  bank.platform.cardSwitchAcl.translator -> bank.platform.cardSwitchAcl.standIn 'Falls back on a Cards timeout' {
+    technology 'in-process'
+  }
+  bank.platform.cardSwitchAcl.standIn -> bank.platform.cardSwitchAcl.translator 'Returns decision and later advice' {
+    technology 'in-process'
+  }
+  bank.platform.cardSwitchAcl.isoEndpoint -> bank.platform.cardSwitchAcl.clearingIntake 'Passes clearing data' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.platform.cardSwitchAcl.translator -> bank.core.cardsSvc.switchApi 'Forwards authorization and clearing requests' {
+    technology 'gRPC'
+  }
+  bank.platform.cardSwitchAcl.cardCrypto -> bank.platform.hsm 'Verifies MAC, PIN, CVV and ARQC; creates ARPC and MAC' {
+    technology 'TCP (host command set)'
+  }
+  bank.platform.cardSwitchAcl.translator -> bank.core.cardVault.tokenApi 'Detokenizes / tokenizes PAN in scheme messages' {
+    technology 'gRPC, mTLS'
+  }
+  bank.platform.cardSwitchAcl.cardCrypto -> bank.core.cardVault.tokenApi 'Reads the PIN verification value' {
+    technology 'gRPC, mTLS'
+  }
+  bank.platform.cardSwitchAcl.clearingIntake -> bank.core.cardVault.tokenApi 'Tokenizes PANs in clearing files' {
+    technology 'gRPC, mTLS'
+  }
+  bank.platform.cardSwitchAcl.standIn -> bank.platform.cardSwitchDb 'Stores decisions before replying; tracks unconfirmed advices' {
+    technology 'JDBC'
+  }
+  bank.platform.cardSwitchAcl.clearingIntake -> bank.supporting.reconSvc.fileIntake 'Delivers tokenized clearing files' {
+    technology 'SFTP drop / gRPC'
+  }
+  bank.platform.cardSwitchAcl -> bank.platform.secretsVault 'Fetches DB credentials and certificates' {
+    technology 'HTTPS (Kubernetes auth)'
+  }
+}

@@ -1,0 +1,68 @@
+// =====================================================================
+// Level 3: Component views, Platform (anti-corruption layers).
+// Each shows one service with its direct neighbours as closed containers.
+// =====================================================================
+
+views 'L3 · Components / Platform' {
+
+  view paymentSwitchComponents of bank.platform.paymentSwitchAcl {
+    title 'Payment Switch Adapter (ACL)'
+    description '
+      One adapter per network, so a change in one format does not affect the others or the Payments Service
+      (rule 7). SWIFT is reached only through the SWIFT secure zone.
+    '
+
+    include
+      bank.platform.paymentSwitchAcl,
+      bank.platform.paymentSwitchAcl.*,
+      bank.core.paymentsSvc,
+      paymentNetworks.instapay,
+      paymentNetworks.ach,
+      paymentNetworks.rtgs,
+      bank.platform.swiftGateway,
+      bank.supporting.reconSvc
+
+    autoLayout TopBottom
+  }
+
+  view cardSwitchComponents of bank.platform.cardSwitchAcl {
+    title 'Card Switch Adapter (ACL)'
+    description '
+      Hides ISO 8583 from the Cards Service (rule 7). It runs in the PCI cardholder data environment, because
+      scheme messages carry clear PANs. PIN, CVV and ARQC are checked here; only a token and the results leave (ADR-0014).
+    '
+
+    include
+      bank.platform.cardSwitchAcl,
+      bank.platform.cardSwitchAcl.*,
+      bank.core.cardsSvc,
+      cardSchemes.meeza,
+      cardSchemes.intlSchemes,
+      bank.platform.hsm,
+      bank.core.cardVault,
+      bank.platform.cardSwitchDb,
+      bank.supporting.reconSvc
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.cardsSvc -> bank.core.cardVault,
+      bank.core.cardVault -> bank.platform.hsm
+
+    autoLayout TopBottom
+  }
+
+  view legacyCoreComponents of bank.platform.legacyCoreAcl {
+    title 'Legacy Core Adapter (ACL)'
+    description '
+      Keeps legacy formats and codes out of the new services (rule 7). Read-only, and removed when the
+      migration is complete.
+    '
+
+    include
+      bank.platform.legacyCoreAcl,
+      bank.platform.legacyCoreAcl.*,
+      bank.core.accountsSvc,
+      legacyCore
+
+    autoLayout TopBottom
+  }
+}

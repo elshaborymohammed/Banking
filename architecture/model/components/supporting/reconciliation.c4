@@ -1,0 +1,67 @@
+// =====================================================================
+// Reconciliation Service: components (C4 Level 3)
+// Compares what the Ledger posted with what the switches and schemes
+// settled. It reports differences and never posts corrections itself.
+// =====================================================================
+
+model {
+
+  extend bank.supporting.reconSvc {
+
+    eventConsumer = component 'Posting Event Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Stores internal postings, reversals and completed payments. Passes on investigation decisions and failed tie-outs. Drops duplicates by event_id.'
+    }
+
+    fileIntake = component 'Settlement File Intake' {
+      technology '[Component: Spring Batch, SFTP]'
+      description 'Checks, parses and loads settlement and clearing files. A file is loaded once, identified by its hash.'
+    }
+
+    matchingEngine = component 'Matching Engine' {
+      technology '[Component: Spring Batch]'
+      description 'Matches by reference, amount, currency and date, with tolerance rules per scheme.'
+    }
+
+    breakManager = component 'Break Manager' {
+      technology '[Component: Java state machine]'
+      description 'Classifies unmatched items, tracks their age and opens investigations.'
+    }
+
+    repository = component 'Reconciliation Repository' {
+      technology '[Component: Spring Data JDBC]'
+      description 'Imported items, match results and breaks.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.supporting.reconSvc.eventConsumer -> bank.supporting.reconSvc.repository 'Stores internal items' {
+    technology 'in-process'
+  }
+  bank.supporting.reconSvc.eventConsumer -> bank.supporting.reconSvc.breakManager 'Passes investigation decisions and failed tie-outs' {
+    technology 'in-process'
+  }
+  bank.supporting.reconSvc.fileIntake -> bank.supporting.reconSvc.repository 'Stores external items' {
+    technology 'in-process'
+  }
+  bank.supporting.reconSvc.fileIntake -> bank.supporting.reconSvc.matchingEngine 'Starts matching run' {
+    technology 'in-process'
+  }
+  bank.supporting.reconSvc.matchingEngine -> bank.supporting.reconSvc.repository 'Reads items, stores matches' {
+    technology 'in-process'
+  }
+  bank.supporting.reconSvc.matchingEngine -> bank.supporting.reconSvc.breakManager 'Passes unmatched items' {
+    technology 'in-process'
+  }
+  bank.supporting.reconSvc.breakManager -> bank.supporting.reconSvc.repository 'Stores breaks' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.supporting.reconSvc.repository -> bank.supporting.reconDb 'Stores matches and breaks' {
+    technology 'JDBC'
+  }
+  bank.supporting.reconSvc.breakManager -> bank.supporting.workflowSvc.taskApi 'Opens break investigation tasks' {
+    technology 'HTTPS / JSON'
+  }
+}

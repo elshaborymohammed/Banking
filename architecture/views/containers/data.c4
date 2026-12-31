@@ -1,0 +1,58 @@
+// =====================================================================
+// Level 2: Container views, Data & analytics.
+// Containers from other domains appear only when they are direct neighbours;
+// a collapsed domain box stands in for "anything in that domain".
+// =====================================================================
+
+views 'L2 · Containers' {
+
+  view dataIngestion {
+    title 'Data & Analytics: Ingestion & storage'
+    description '
+      Events only: the warehouse reads Kafka, never a service database (rule 4, ADR-0003).
+      Each event lands twice: in an immutable Parquet archive for replay and in ClickHouse for querying.
+      The daily run starts on BusinessDateClosed / GlDayClosed and ends with the Ledger / GL tie-out.
+    '
+
+    include
+      bank.core.ledgerSvc,
+      bank.supporting.glSvc,
+      bank.platform.eventBus,
+      bank.platform.schemaRegistry,
+      bank.data.ingestSvc,
+      bank.data.rawEventArchive,
+      bank.data.analyticsWarehouse,
+      bank.data.transformSvc,
+      bank.risk.regReportingSvc
+    // Hide edges that belong to other views
+    exclude
+      bank.platform.eventBus -> bank.supporting.glSvc,
+      bank.platform.eventBus -> bank.platform.schemaRegistry
+
+    autoLayout TopBottom
+  }
+
+  view dataServing {
+    title 'Data & Analytics: Serving'
+    description '
+      Curated marts are the published interface of the warehouse. Analysts see pseudonymised marts through the BI portal
+      with SSO; Regulatory Reporting reads the regulatory mart. Query and access logs go to the SIEM.
+    '
+
+    include
+      analyst,
+      bank.data.biPortal,
+      bank.data.dataCatalog,
+      bank.data.analyticsWarehouse,
+      bank.channels.iam,
+      bank.platform.siem,
+      bank.risk.regReportingSvc,
+      cbe,
+      iscore
+    // Hide edges that belong to other views
+    exclude
+      bank.channels.iam -> bank.platform.siem
+
+    autoLayout TopBottom
+  }
+}

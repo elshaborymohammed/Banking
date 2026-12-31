@@ -1,0 +1,95 @@
+// =====================================================================
+// Card Tokenization Vault: components (C4 Level 3)
+// Runs in the PCI cardholder data environment. Card numbers are generated here,
+// so no service outside the CDE ever holds one (ADR-0014). Other services hold
+// only tokens, and only approved callers can turn a token back into a PAN (ADR-0007).
+// =====================================================================
+
+model {
+
+  extend bank.core.cardVault {
+
+    tokenApi = component 'Token API' {
+      technology '[Component: gRPC endpoint, mTLS]'
+      description 'Create a card, tokenize and detokenize. The caller is identified by its mTLS certificate.'
+    }
+
+    accessPolicy = component 'Detokenization Policy' {
+      technology '[Component: Java]'
+      description 'Allows detokenization only for the card switch adapter and card production; everything else is denied.'
+    }
+
+    panIssuer = component 'Card Number Issuer' {
+      technology '[Component: Java]'
+      description 'Generates the PAN from the product BIN range. Returns only the token, last four digits and expiry.'
+    }
+
+    productionExporter = component 'Card Production Exporter' {
+      technology '[Component: Java, SFTP client]'
+      description 'Sends personalisation files to the card bureau, encrypted under a key shared only with the bureau.'
+    }
+
+    tokenEngine = component 'Token Engine' {
+      technology '[Component: Java]'
+      description 'Issues format-preserving tokens. The same PAN always gets the same token.'
+    }
+
+    panCrypto = component 'PAN Encryption Adapter' {
+      technology '[Component: Java, PKCS#11 client]'
+      description 'Encrypts and decrypts PANs in the HSM. Keys never leave it.'
+    }
+
+    keyRotation = component 'Key Rotation Job' {
+      technology '[Component: Java, scheduled]'
+      description 'Re-encrypts records that still use an old key version.'
+    }
+
+    repository = component 'Vault Repository' {
+      technology '[Component: Spring Data JDBC]'
+      description 'Stores token, encrypted PAN, PIN verification value and key version. Never a clear PAN or a PIN.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.core.cardVault.tokenApi -> bank.core.cardVault.accessPolicy 'Checks caller and purpose' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.accessPolicy -> bank.core.cardVault.tokenEngine 'Passes allowed requests' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.accessPolicy -> bank.core.cardVault.panIssuer 'Passes card creation requests' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.panIssuer -> bank.core.cardVault.tokenEngine 'Stores the new PAN, gets its token' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.panIssuer -> bank.core.cardVault.productionExporter 'Queues a physical card' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.productionExporter -> bank.core.cardVault.panCrypto 'Gets card data encrypted under the bureau key' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.tokenEngine -> bank.core.cardVault.panCrypto 'Encrypts / decrypts PAN' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.tokenEngine -> bank.core.cardVault.repository 'Reads / writes token records' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.keyRotation -> bank.core.cardVault.panCrypto 'Re-encrypts PAN' {
+    technology 'in-process'
+  }
+  bank.core.cardVault.keyRotation -> bank.core.cardVault.repository 'Finds and updates old key versions' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.core.cardVault.repository -> bank.core.cardVaultDb 'Stores token -> encrypted PAN' {
+    technology 'JDBC, TLS'
+  }
+  bank.core.cardVault.productionExporter -> cardBureau 'Sends personalisation files' {
+    technology 'SFTP, encrypted file'
+  }
+  bank.core.cardVault.panCrypto -> bank.platform.hsm 'Encrypts / decrypts PAN with HSM-held keys' {
+    technology 'PKCS#11'
+  }
+}

@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-10
-- Views: `customerComponents` (L3), `customerOnboarding` (dynamic), `customerShards` (deployment), `coreOnboarding` (L2)
+- Views: `customerComponents`, `customerDataComponents` (L3), `customerOnboarding` (dynamic), `customerShards` (deployment), `coreOnboarding` (L2)
 
 ## Context
 The Customer & KYC service owns the customer master: profile, addresses, contacts, KYC cases and history,
@@ -43,7 +43,8 @@ The index stores an **HMAC-SHA256 keyed by an HSM-held key** ("blind index"). Th
 3. Create the customer on its shard: customer rows and outbox row in one local transaction.
 4. Confirm the reservation (`status = ACTIVE`).
 
-If a step fails or times out, release the reservation. A sweeper expires stale `RESERVED` rows.
+If a step fails or times out, release the reservation. A sweeper expires stale `RESERVED` rows, except cases
+waiting for manual KYC review.
 The channel's Idempotency-Key makes retries safe.
 
 ### 4. Events

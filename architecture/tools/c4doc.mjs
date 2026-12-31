@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Refreshes the diagrams in C4.md from the LikeC4 model. Dependency-free (Node 18+).
+// Refreshes the diagrams in C4.md from the LikeC4 model. Dependency-free (Node 20+).
 //
 //   node tools/c4doc.mjs <model.json> <mermaid-dir> <C4.md>
 //
@@ -17,8 +17,8 @@
 //     and icon packs are not available on GitHub / IntelliJ).
 // Unknown view ids fail the run; views of the model that the doc does not embed are listed.
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 
 const [modelPath, mermaidDir, docPath] = process.argv.slice(2)
 if (!modelPath || !mermaidDir || !docPath) {
@@ -29,8 +29,13 @@ if (!modelPath || !mermaidDir || !docPath) {
 const model = JSON.parse(readFileSync(modelPath, 'utf8'))
 const views = model.views ?? {}
 
-const mermaidFile = (id) =>
-  [join(mermaidDir, 'views', `${id}.mmd`), join(mermaidDir, `${id}.mmd`)].find((p) => existsSync(p))
+// LikeC4 mirrors the folders of the .c4 sources, so look in every subfolder
+const mermaidFiles = new Map(
+  readdirSync(mermaidDir, { recursive: true })
+    .filter((p) => p.endsWith('.mmd'))
+    .map((p) => [basename(p, '.mmd'), join(mermaidDir, p)]),
+)
+const mermaidFile = (id) => mermaidFiles.get(id)
 
 const escapeLabel = (s) => s.replace(/"/g, '#quot;')
 

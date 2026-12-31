@@ -1,5 +1,5 @@
 // =====================================================================
-// Dynamic view (container level): outbound InstaPay transfer, happy path.
+// Dynamic views: the key flows, happy path, one level per view.
 // Failure handling (compensation) is described in the view description.
 // =====================================================================
 
@@ -8,15 +8,18 @@ views 'Dynamic' {
   dynamic view instapayTransfer {
     title 'Outbound InstaPay transfer (container level)'
     description '
-      Happy path. On any failure after step 7 the saga compensates: releases the ledger hold
-      (reversing entry) and the limit reservation, then publishes PaymentFailed.
+      Happy path. The bound device signs the payment, and nothing is reserved until IAM has verified that signature
+      (ADR-0008). On any failure after the ledger hold the saga compensates: releases the hold and the limit
+      reservation, then publishes PaymentFailed.
       A switch timeout leaves the payment PENDING until the switch status or the recon run resolves it.
     '
 
-    customer -> bank.channels.mobileApp 'Submits transfer'
-    bank.channels.mobileApp -> bank.channels.apiGateway 'POST /payments with Idempotency-Key'
+    customer -> bank.channels.mobileApp 'Confirms transfer; the device signs it'
+    bank.channels.mobileApp -> bank.channels.waf 'POST /payments with Idempotency-Key and signature'
+    bank.channels.waf -> bank.channels.apiGateway 'Forwards filtered request'
     bank.channels.apiGateway -> bank.core.paymentsSvc 'Routes request; saga starts'
     bank.core.paymentsSvc -> bank.core.accountsSvc 'Validates debtor account'
+    bank.core.paymentsSvc -> bank.channels.iam 'Verifies signature with the bound device key'
     bank.core.paymentsSvc -> bank.risk.limitsSvc 'Reserves daily InstaPay limit'
     bank.core.paymentsSvc -> bank.risk.fraudSvc 'Scores payment: ALLOW'
     bank.core.paymentsSvc -> bank.core.ledgerSvc 'Places hold (idempotent)'
@@ -29,6 +32,53 @@ views 'Dynamic' {
     bank.core.paymentsSvc -> bank.platform.eventBus 'PaymentCompleted (outbox)'
     bank.platform.eventBus -> bank.supporting.notificationSvc 'Delivers PaymentCompleted'
     bank.supporting.notificationSvc -> messaging 'Sends SMS / push alert'
+
+    autoLayout LeftRight
+  }
+
+  dynamic view cardAuthorization {
+    title 'Card authorization (container level)'
+    description '
+      The PAN never leaves the cardholder data environment. The Card Switch Adapter checks PIN, CVV and ARQC there and
+      sends Cards a token with the results (ADR-0014). If Cards does not answer in time, the adapter stands in for
+      low-risk amounts, stores the decision first and sends it to Cards later as an advice.
+    '
+
+    cardSchemes.meeza -> bank.platform.cardSwitchAcl 'Authorization request (ISO 8583 0100)'
+    bank.platform.cardSwitchAcl -> bank.core.cardVault 'Gets token and PIN verification value'
+    bank.platform.cardSwitchAcl -> bank.platform.hsm 'Checks MAC, PIN, CVV and ARQC'
+    bank.platform.cardSwitchAcl -> bank.core.cardsSvc 'Token, amount and check results'
+    bank.core.cardsSvc -> bank.risk.limitsSvc 'Checks card and channel limits'
+    bank.core.cardsSvc -> bank.risk.fraudSvc 'Scores authorization: ALLOW'
+    bank.core.cardsSvc -> bank.core.ledgerSvc 'Places hold (key = scheme reference)'
+    bank.core.cardsSvc -> bank.platform.cardSwitchAcl 'Approved'
+    bank.platform.cardSwitchAcl -> bank.platform.hsm 'Creates ARPC and MAC'
+    bank.platform.cardSwitchAcl -> cardSchemes.meeza 'Authorization response (0110)'
+    bank.core.cardsSvc -> bank.platform.eventBus 'AuthorizationDecided (outbox)'
+
+    autoLayout LeftRight
+  }
+
+  dynamic view endOfDay {
+    title 'End of day: closing business date D (container level)'
+    description '
+      Date D goes from OPEN to CUT_OFF to CLOSED (ADR-0017). Customers keep posting to D+1 throughout. If a job fails, D
+      stays at CUT_OFF and the run resumes from its checkpoint. The GL closes D only when its totals match the Ledger
+      control totals, so a late or lost event cannot produce a wrong trial balance.
+    '
+
+    bank.supporting.eodBatch -> bank.core.ledgerSvc 'Cut-off: customer postings now go to D+1'
+    bank.supporting.eodBatch -> bank.core.accountsSvc 'Lists accounts with product version'
+    bank.supporting.eodBatch -> bank.core.productSvc 'Reads interest rates and fees'
+    bank.supporting.eodBatch -> bank.core.ledgerSvc 'Reads balances as of D, posts interest and fees to D'
+    bank.supporting.eodBatch -> bank.core.lendingSvc 'Bills instalments, ages arrears'
+    bank.core.lendingSvc -> bank.core.ledgerSvc 'Posts loan interest and repayments to D'
+    bank.supporting.eodBatch -> bank.core.ledgerSvc 'Closes D'
+    bank.core.ledgerSvc -> bank.platform.eventBus 'BusinessDateClosed with control totals (outbox)'
+    bank.platform.eventBus -> bank.supporting.glSvc 'Delivers BusinessDateClosed'
+    bank.supporting.glSvc -> bank.platform.eventBus 'GlDayClosed, once totals match (outbox)'
+    bank.platform.eventBus -> bank.data.transformSvc 'Delivers both events; the daily run starts'
+    bank.supporting.eodBatch -> bank.supporting.documentSvc 'Requests statements (month end)'
 
     autoLayout LeftRight
   }

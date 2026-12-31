@@ -1,0 +1,103 @@
+// =====================================================================
+// Accounts Service: components (C4 Level 3)
+// Owns account state, never balances: those are read from the Ledger.
+// During coexistence, accounts that have not migrated are read through
+// the Legacy Core Adapter.
+// =====================================================================
+
+model {
+
+  extend bank.core.accountsSvc {
+
+    accountApi = component 'Account API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Account and balance queries from the channels.'
+    }
+
+    validationApi = component 'Account Validation API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Tells Payments whether an account exists and may be debited or credited.'
+    }
+
+    servicingApi = component 'Account Servicing API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Called by the End-of-Day Batch: lists accounts with status and product version, in partitions.'
+    }
+
+    customerEvents = component 'Customer Event Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Starts account opening when a customer is onboarded. Drops duplicates by event_id.'
+    }
+
+    lifecycle = component 'Account Lifecycle Manager' {
+      technology '[Component: Java state machine]'
+      description 'Open, freeze, dormant and close, plus holds and mandates. Opening is idempotent and also opens the ledger account.'
+    }
+
+    ledgerClient = component 'Ledger Client' {
+      technology '[Component: gRPC client, Resilience4j]'
+      description 'Opens ledger accounts and reads balances. Nothing here stores a balance.'
+    }
+
+    coexistenceRouter = component 'Coexistence Router' {
+      technology '[Component: Java]'
+      description 'Decides whether an account is served by this platform or still by the legacy core.'
+    }
+
+    repository = component 'Account Repository' {
+      technology '[Component: Spring Data JDBC]'
+      description 'Account state, idempotency records and outbox rows in one transaction.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order; marks rows sent (ADR-0003).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.core.accountsSvc.accountApi -> bank.core.accountsSvc.coexistenceRouter 'Looks up account' {
+    technology 'in-process'
+  }
+  bank.core.accountsSvc.validationApi -> bank.core.accountsSvc.coexistenceRouter 'Looks up account' {
+    technology 'in-process'
+  }
+  bank.core.accountsSvc.servicingApi -> bank.core.accountsSvc.repository 'Reads accounts' {
+    technology 'in-process'
+  }
+  bank.core.accountsSvc.coexistenceRouter -> bank.core.accountsSvc.repository 'Reads migrated accounts' {
+    technology 'in-process'
+  }
+  bank.core.accountsSvc.accountApi -> bank.core.accountsSvc.ledgerClient 'Requests balances' {
+    technology 'in-process'
+  }
+  bank.core.accountsSvc.customerEvents -> bank.core.accountsSvc.lifecycle 'Requests account opening' {
+    technology 'in-process'
+  }
+  bank.core.accountsSvc.lifecycle -> bank.core.accountsSvc.ledgerClient 'Opens ledger account' {
+    technology 'in-process'
+  }
+  bank.core.accountsSvc.lifecycle -> bank.core.accountsSvc.repository 'Stores account state' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.core.accountsSvc.repository -> bank.core.accountsDb 'Reads / writes accounts' {
+    technology 'JDBC'
+  }
+  bank.core.accountsSvc.lifecycle -> bank.core.productSvc.queryApi 'Reads product terms' {
+    technology 'gRPC'
+  }
+  bank.core.accountsSvc.ledgerClient -> bank.core.ledgerSvc.queryApi 'Opens ledger accounts, reads balances' {
+    technology 'gRPC'
+  }
+  bank.core.accountsSvc.coexistenceRouter -> bank.platform.legacyCoreAcl.accountApi 'Reads legacy accounts during coexistence' {
+    technology 'gRPC'
+  }
+  bank.core.accountsSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes AccountOpened, AccountStatusChanged' {
+    technology 'Kafka (outbox)'
+  }
+  bank.core.accountsSvc.outboxRelay -> bank.core.accountsDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+}

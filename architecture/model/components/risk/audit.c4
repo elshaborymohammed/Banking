@@ -1,0 +1,81 @@
+// =====================================================================
+// Audit Trail Service: components (C4 Level 3)
+// Each record contains the hash of the previous one, so a removed or
+// edited record is detectable. The WORM archive is the record of
+// truth; the search index can be rebuilt from it.
+// =====================================================================
+
+model {
+
+  extend bank.risk.auditSvc {
+
+    eventConsumer = component 'Audit Event Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Reads every business and staff-action event. Commits its offset only after the record is archived.'
+    }
+
+    recordBuilder = component 'Audit Record Builder' {
+      technology '[Component: Java]'
+      description 'Normalises an event to who, what, when, where and result. Removes data that must not be logged.'
+    }
+
+    hashChainer = component 'Hash Chainer' {
+      technology '[Component: Java, SHA-256]'
+      description 'Links each record to the previous one and closes batches.'
+    }
+
+    archiver = component 'WORM Archiver' {
+      technology '[Component: Java, S3 client]'
+      description 'Writes closed batches with Object Lock and a retention date.'
+    }
+
+    searchIndexer = component 'Search Indexer' {
+      technology '[Component: Java, OpenSearch client]'
+      description 'Indexes records for investigations. Can be replayed from the archive.'
+    }
+
+    searchApi = component 'Audit Search API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Read-only searches by compliance officers. Records from the restricted audit topic need a separate role. Every search is logged to the SIEM.'
+    }
+
+    siemForwarder = component 'SIEM Forwarder' {
+      technology '[Component: Java]'
+      description 'Forwards staff actions and approvals to the SOC. For the restricted audit topic it sends only that a record exists, never the customer, the case or the type of action (ADR-0016).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.risk.auditSvc.eventConsumer -> bank.risk.auditSvc.recordBuilder 'Passes events' {
+    technology 'in-process'
+  }
+  bank.risk.auditSvc.recordBuilder -> bank.risk.auditSvc.hashChainer 'Passes normalised records' {
+    technology 'in-process'
+  }
+  bank.risk.auditSvc.hashChainer -> bank.risk.auditSvc.archiver 'Passes closed batches' {
+    technology 'in-process'
+  }
+  bank.risk.auditSvc.hashChainer -> bank.risk.auditSvc.searchIndexer 'Passes chained records' {
+    technology 'in-process'
+  }
+  bank.risk.auditSvc.searchApi -> bank.risk.auditSvc.siemForwarder 'Reports who searched what' {
+    technology 'in-process'
+  }
+  bank.risk.auditSvc.recordBuilder -> bank.risk.auditSvc.siemForwarder 'Passes staff actions' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.risk.auditSvc.searchIndexer -> bank.risk.auditSearch 'Indexes audit records' {
+    technology 'HTTPS'
+  }
+  bank.risk.auditSvc.searchApi -> bank.risk.auditSearch 'Searches audit records' {
+    technology 'HTTPS'
+  }
+  bank.risk.auditSvc.archiver -> bank.risk.auditArchive 'Archives hash-chained batches' {
+    technology 'S3 API (Object Lock)'
+  }
+  bank.risk.auditSvc.siemForwarder -> bank.platform.siem 'Forwards business audit events (staff actions, approvals)' {
+    technology 'Kafka / Syslog'
+  }
+}

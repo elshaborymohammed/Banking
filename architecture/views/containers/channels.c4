@@ -1,0 +1,85 @@
+// =====================================================================
+// Level 2: Container views, Channels & Edge.
+// Containers from other domains appear only when they are direct neighbours;
+// a collapsed domain box stands in for "anything in that domain".
+// =====================================================================
+
+views 'L2 · Containers' {
+
+  view channels {
+    title 'Channels & Edge'
+    description 'Customer and staff channels, the API gateway and identity. Gateway routes into domain services.'
+
+    include
+      customer,
+      opsStaff,
+      bank.channels.mobileApp,
+      bank.channels.webApp,
+      bank.channels.waf,
+      bank.channels.backofficePortal,
+      bank.channels.apiGateway,
+      bank.channels.iam,
+      bank.channels.iamDb,
+      bank.channels.iamCache,
+      bank.core,
+      bank.supporting,
+      messaging
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core -> bank.supporting,
+      bank.supporting -> bank.core,
+      bank.supporting -> messaging
+
+
+    autoLayout TopBottom
+  }
+
+  view backofficeAccess {
+    title 'Channels: Back-office access'
+    description '
+      Staff functions behind the internal ingress of the API gateway. Product and limit changes and CBE report sign-off
+      need a second person. KYC reviews, credit approvals and break investigations arrive as Workflow tasks.
+    '
+
+    include
+      opsStaff,
+      complianceOfficer,
+      bank.channels.backofficePortal,
+      bank.channels.apiGateway,
+      bank.channels.iam,
+      bank.supporting.workflowSvc,
+      bank.core.productSvc,
+      bank.risk.fraudSvc,
+      bank.risk.limitsSvc,
+      bank.risk.auditSvc,
+      bank.risk.regReportingSvc
+
+    autoLayout TopBottom
+  }
+
+  view edgeDelivery {
+    title 'Channels: Static content delivery (CDN)'
+    description '
+      The CDN serves only public, content-hashed static assets. index.html, logins and every API call go straight to
+      the bank through the WAF. The browser checks each bundle against its Subresource Integrity hash, so a tampered CDN
+      copy is refused (ADR-0012).
+    '
+
+    include
+      customer,
+      bank.channels.webApp,
+      bank.channels.mobileApp,
+      cdn,
+      bank.channels.waf,
+      bank.channels.staticOrigin,
+      bank.channels.apiGateway,
+      bank.channels.iam
+    // Hide edges that belong to the channels and security views
+    exclude
+      bank.channels.apiGateway -> bank.channels.iam,
+      bank.channels.webApp -> bank.channels.iam,
+      bank.channels.mobileApp -> bank.channels.iam
+
+    autoLayout TopBottom
+  }
+}

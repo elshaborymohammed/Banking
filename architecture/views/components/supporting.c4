@@ -1,0 +1,155 @@
+// =====================================================================
+// Level 3: Component views, Supporting services.
+// Each shows one service with its direct neighbours as closed containers.
+// =====================================================================
+
+views 'L3 · Components / Supporting' {
+
+  view notificationComponents of bank.supporting.notificationSvc {
+    title 'Notification Service'
+    description '
+      Delivery is at least once from Kafka, so duplicates are dropped before a message is sent. Marketing needs
+      consent; transaction alerts do not. Contact details come from the Customer Lookup API, push tokens from IAM.
+    '
+
+    include
+      bank.supporting.notificationSvc,
+      bank.supporting.notificationSvc.*,
+      bank.platform.eventBus,
+      bank.supporting.notificationDb,
+      bank.core.customerSvc,
+      bank.channels.iam,
+      messaging
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.customerSvc -> bank.platform.eventBus,
+      bank.platform.eventBus -> bank.core.customerSvc,
+      bank.channels.iam -> bank.platform.eventBus,
+      bank.channels.iam -> messaging
+
+    autoLayout TopBottom
+  }
+
+  view documentComponents of bank.supporting.documentSvc {
+    title 'Document Service'
+    description '
+      Generates customer documents and keeps them for their retention period. A document is never overwritten;
+      a correction is a new version. Statement lines come from the Ledger, name and address from Customer.
+    '
+
+    include
+      bank.supporting.documentSvc,
+      bank.supporting.documentSvc.*,
+      bank.supporting.documentStore,
+      bank.channels.apiGateway,
+      bank.core.lendingSvc,
+      bank.supporting.eodBatch,
+      bank.core.ledgerSvc,
+      bank.core.customerSvc
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.core.lendingSvc,
+      bank.channels.apiGateway -> bank.core.customerSvc,
+      bank.core.lendingSvc -> bank.core.ledgerSvc,
+      bank.core.lendingSvc -> bank.core.customerSvc,
+      bank.supporting.eodBatch -> bank.core.ledgerSvc,
+      bank.supporting.eodBatch -> bank.core.lendingSvc
+
+    autoLayout TopBottom
+  }
+
+  view workflowComponents of bank.supporting.workflowSvc {
+    title 'Workflow Service'
+    description '
+      Handles human tasks only; payment sagas stay in Payments (ADR-0003). The person who created a request can
+      never approve it. The requesting service gets the decision back as a TaskCompleted event.
+    '
+
+    include
+      bank.supporting.workflowSvc,
+      bank.supporting.workflowSvc.*,
+      bank.core.customerSvc,
+      bank.channels.apiGateway,
+      bank.core.lendingSvc,
+      bank.supporting.workflowDb,
+      bank.platform.eventBus,
+      bank.supporting.reconSvc
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.customerSvc -> bank.platform.eventBus,
+      bank.channels.apiGateway -> bank.core.customerSvc,
+      bank.channels.apiGateway -> bank.core.lendingSvc,
+      bank.core.lendingSvc -> bank.platform.eventBus,
+      bank.core.lendingSvc -> bank.core.customerSvc
+
+    autoLayout TopBottom
+  }
+
+  view reconComponents of bank.supporting.reconSvc {
+    title 'Reconciliation Service'
+    description '
+      Compares what the Ledger posted with what the switches and schemes settled. It reports differences and
+      never posts corrections itself.
+    '
+
+    include
+      bank.supporting.reconSvc,
+      bank.supporting.reconSvc.*,
+      bank.platform.eventBus,
+      bank.platform.paymentSwitchAcl,
+      bank.platform.cardSwitchAcl,
+      bank.supporting.reconDb,
+      bank.supporting.workflowSvc
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.supporting.workflowSvc -> bank.platform.eventBus
+
+    autoLayout TopBottom
+  }
+
+  view eodComponents of bank.supporting.eodBatch {
+    title 'End-of-Day Batch'
+    description '
+      Starts with cut-off: customer postings move to the next date while the jobs still post to the old one. The date
+      closes only after every job has finished (ADR-0017). Every job is idempotent per business date and restarts from
+      its last checkpoint.
+    '
+
+    include
+      bank.supporting.eodBatch,
+      bank.supporting.eodBatch.*,
+      bank.core.ledgerSvc,
+      bank.core.accountsSvc,
+      bank.core.productSvc,
+      bank.core.lendingSvc,
+      bank.supporting.documentSvc,
+      bank.supporting.eodDb
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.accountsSvc -> bank.core.ledgerSvc,
+      bank.core.accountsSvc -> bank.core.productSvc,
+      bank.core.lendingSvc -> bank.core.ledgerSvc,
+      bank.core.lendingSvc -> bank.core.productSvc,
+      bank.core.lendingSvc -> bank.supporting.documentSvc,
+      bank.supporting.documentSvc -> bank.core.ledgerSvc
+
+    autoLayout TopBottom
+  }
+
+  view glComponents of bank.supporting.glSvc {
+    title 'General Ledger Service'
+    description '
+      Accounting view of the bank, derived from Ledger postings. It never changes customer balances. An
+      unmapped posting goes to a suspense account, so the trial balance always balances. A date closes only when the
+      GL totals match the Ledger control totals (ADR-0017).
+    '
+
+    include
+      bank.supporting.glSvc,
+      bank.supporting.glSvc.*,
+      bank.platform.eventBus,
+      bank.supporting.glDb
+
+    autoLayout TopBottom
+  }
+}

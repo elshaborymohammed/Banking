@@ -1,0 +1,65 @@
+// =====================================================================
+// Transformation & Orchestration: components (C4 Level 3)
+// Marts are published for a business date only when the data tests and
+// the Ledger / GL tie-out pass. Otherwise consumers keep the previous
+// version (ADR-0011).
+// =====================================================================
+
+model {
+
+  extend bank.data.transformSvc {
+
+    runTrigger = component 'Daily Run DAG' {
+      technology '[Component: Apache Airflow, Kafka sensor]'
+      description 'Starts when both BusinessDateClosed and GlDayClosed have arrived for a date.'
+    }
+
+    dbtRunner = component 'dbt Project' {
+      technology '[Component: dbt Core]'
+      description 'Models for staging and marts, data tests and tie-out queries.'
+    }
+
+    tieOutGate = component 'Tie-out Gate' {
+      technology '[Component: Airflow branch task, Python]'
+      description 'Compares mart totals with the Ledger control totals in BusinessDateClosed and with the GL trial balance. A difference blocks publication.'
+    }
+
+    martPublisher = component 'Mart Publisher' {
+      technology '[Component: Airflow task, Kafka producer]'
+      description 'Announces the result: MartPublished or TieOutFailed.'
+    }
+
+    replayJob = component 'Replay DAG' {
+      technology '[Component: Apache Airflow, started by hand]'
+      description 'Rebuilds the raw layer from the archive for a chosen period.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.data.transformSvc.runTrigger -> bank.data.transformSvc.dbtRunner 'Runs models and tests' {
+    technology 'Airflow task'
+  }
+  bank.data.transformSvc.dbtRunner -> bank.data.transformSvc.tieOutGate 'Passes test and tie-out results' {
+    technology 'Airflow task'
+  }
+  bank.data.transformSvc.tieOutGate -> bank.data.transformSvc.martPublisher 'Passes the decision' {
+    technology 'Airflow task'
+  }
+  bank.data.transformSvc.replayJob -> bank.data.transformSvc.dbtRunner 'Rebuilds staging and marts' {
+    technology 'Airflow task'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.data.transformSvc.dbtRunner -> bank.data.analyticsWarehouse 'Builds marts, runs data tests and the Ledger / GL tie-out' {
+    technology 'ClickHouse native'
+  }
+  bank.data.transformSvc.replayJob -> bank.data.rawEventArchive 'Replays raw events to rebuild the warehouse' {
+    technology 'S3 API'
+  }
+  bank.data.transformSvc.martPublisher -[async]-> bank.platform.eventBus 'Publishes MartPublished, TieOutFailed' {
+    technology 'Kafka'
+  }
+  bank.data.transformSvc.replayJob -> bank.data.analyticsWarehouse 'Reloads raw facts' {
+    technology 'ClickHouse native'
+  }
+}

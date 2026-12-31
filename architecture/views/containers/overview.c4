@@ -1,0 +1,136 @@
+// =====================================================================
+// Level 2: Container views, Overview: domain map and full system.
+// =====================================================================
+
+views 'L2 · Containers' {
+
+  view domainMap of bank {
+    title 'Domain map: bounded contexts of the Banking Platform'
+    description '
+      The containers of the Banking Platform grouped into six bounded contexts: the five from CLAUDE.md plus Data & Analytics (ADR-0011).
+      Edges are aggregated container-to-container relationships. Open a domain view for detail.
+    '
+
+    include
+      bank.channels,
+      bank.core,
+      bank.risk,
+      bank.supporting,
+      bank.platform,
+      bank.data,
+      customer,
+      opsStaff,
+      complianceOfficer,
+      analyst
+
+    autoLayout TopBottom
+  }
+
+  // Deliberate exception to the ~8-element rule (CLAUDE.md): every service on one page, boxed by domain.
+  view allServices of bank {
+    title 'All services by domain'
+    description '
+      Every service of the Banking Platform in the box of its bounded context, one colour per domain. An arrow means "calls directly".
+      Left out to keep it readable: databases, caches, apps, the Event Bus, arrow labels, admin access through PAM, links from the other domains to the SIEM and the Secrets Manager, and the Card Switch Adapter link to the Secrets Manager.
+      Services with no arrow work through events or databases only. Open a domain view for that detail.
+    '
+
+    include
+      bank.*,
+      bank.channels.* where kind is service,
+      bank.core.* where kind is service,
+      bank.risk.* where kind is service,
+      bank.platform.* where kind is service,
+      bank.supporting.* where kind is service,
+      bank.data.* where kind is service
+
+    // About 60 arrows: labels would hide the picture. The domain views show them.
+    include * -> * where source.kind is service and target.kind is service with {
+      title ' '
+      technology ' '
+    }
+
+    exclude
+      bank.channels.* -> bank.platform.siem,
+      bank.core.* -> bank.platform.siem,
+      bank.risk.* -> bank.platform.siem,
+      bank.supporting.* -> bank.platform.siem,
+      bank.data.* -> bank.platform.siem,
+      bank.channels.* -> bank.platform.secretsVault,
+      bank.data.* -> bank.platform.secretsVault,
+      bank.core -> bank.platform.secretsVault,
+      bank.risk -> bank.platform.secretsVault,
+      bank.supporting -> bank.platform.secretsVault,
+      bank.platform.cardSwitchAcl -> bank.platform.secretsVault,
+      bank.platform.pam -> bank.core
+
+    style bank.channels, bank.channels.* {
+      color sky
+    }
+    style bank.core, bank.core.* {
+      color blue
+    }
+    style bank.risk, bank.risk.* {
+      color red
+    }
+    style bank.supporting, bank.supporting.* {
+      color green
+    }
+    style bank.platform, bank.platform.* {
+      color slate
+    }
+    style bank.data, bank.data.* {
+      color amber
+    }
+
+    // Keeps the page close to portrait format instead of one very wide row
+    rank source { bank.channels.waf, bank.data.ingestSvc, bank.data.transformSvc, bank.data.dataCatalog }
+    rank same { bank.platform.paymentSwitchAcl, bank.platform.cardSwitchAcl, bank.platform.legacyCoreAcl, bank.platform.schemaRegistry, bank.platform.observability, bank.platform.dbActivityMonitor, bank.platform.backupVault }
+    rank sink { bank.platform.siem, bank.platform.secretsVault, bank.platform.swiftGateway, bank.platform.pam }
+
+    autoLayout LeftRight 100 30
+  }
+
+  // Deliberate exception to the ~8-element rule (CLAUDE.md): one poster-style view with every
+  // container of the platform, for orientation and reviews. Use the domain views for discussion.
+  view fullSystem of bank {
+    title 'Full system: all containers of the Banking Platform'
+    description '
+      Every container of the Banking Platform, grouped by bounded context, with the people and external systems around it.
+      This view is large on purpose (an overview poster); it breaks the ~8-element guideline. Use the domain views for detail.
+      Payment switches and card schemes are shown grouped; see the Integrations view for each one.
+      Event Bus connections are left out: almost every service publishes or consumes events. See the domain map and the domain views.
+    '
+
+    // Domains and their containers only: bank.** would also pull in L3 components (one level per view)
+    include
+      bank.*,
+      bank.channels.*,
+      bank.core.*,
+      bank.risk.*,
+      bank.platform.*,
+      bank.supporting.*,
+      bank.data.*,
+      customer,
+      opsStaff,
+      complianceOfficer,
+      analyst,
+      cbe,
+      paymentNetworks,
+      cardSchemes,
+      cardBureau,
+      iscore,
+      ekycProvider,
+      messaging,
+      cdn,
+      legacyCore
+
+    // The layout engine cannot draw this many edges into one hub: with them the view fails to render, and the
+    // build still reports success.
+    exclude
+      * -> bank.platform.eventBus,
+      bank.platform.eventBus -> *
+
+    autoLayout TopBottom
+  }
+}

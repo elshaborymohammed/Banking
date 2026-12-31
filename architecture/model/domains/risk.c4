@@ -12,7 +12,7 @@ model {
     fraudSvc = service 'Fraud & AML Service' {
       #regulatory
       technology '[Container: Java 21 / Spring Boot + rules engine + ML scoring]'
-      description 'Real-time scoring (payments, card auths, logins), sanctions / PEP screening, AML transaction monitoring, case management.'
+      description 'Real-time scoring of payments and card authorizations, sanctions / PEP screening, AML monitoring from events (postings, payments, logins), case management, STR filing.'
     }
     fraudFeatureStore = cache 'Fraud Feature Store' {
       technology '[Container: Redis]'
@@ -26,7 +26,7 @@ model {
     fraudCaseDb = database 'Fraud & AML Case Database' {
       #regulatory
       technology '[Container: PostgreSQL]'
-      description 'Alerts, cases, decisions, STR drafts and screening results: the durable record.'
+      description 'Alerts, cases, decisions, STRs with their acknowledgements, and screening results: the durable record.'
     }
 
     // ---- Limits --------------------------------------------------------
@@ -37,7 +37,7 @@ model {
     }
     limitsDb = database 'Limits Database' {
       technology '[Container: PostgreSQL]'
-      description 'Limit definitions, usage counters, reservations (idempotent).'
+      description 'Limit definitions with their approvals, usage counters, reservations (idempotent), outbox.'
     }
 
     // ---- Audit trail -----------------------------------------------------
@@ -60,7 +60,7 @@ model {
     regReportingSvc = service 'Regulatory Reporting Service' {
       #regulatory
       technology '[Container: Java 21 / Spring Boot]'
-      description 'Builds CBE prudential and statistical returns, AML / STR submissions and I-Score monthly data from the regulatory mart (ADR-0011). Report runs only after a passed Ledger tie-out.'
+      description 'Builds CBE prudential and statistical returns and I-Score monthly data from the regulatory mart (ADR-0011). Report runs only after a passed Ledger tie-out. STRs are filed by Fraud & AML (ADR-0016).'
     }
     regReportingDb = database 'Regulatory Reporting Database' {
       #regulatory
@@ -70,55 +70,29 @@ model {
   }
 
   // ---- Fraud & AML -------------------------------------------------------
-  bank.risk.fraudSvc -> bank.risk.fraudFeatureStore 'Reads / updates features' {
-    technology 'RESP'
-  }
-  bank.risk.fraudSvc -> bank.risk.fraudGraph 'Queries relationship networks' {
-    technology 'Bolt'
-  }
-  bank.risk.fraudSvc -> bank.risk.fraudCaseDb 'Stores alerts, cases and decisions' {
-    technology 'JDBC'
-  }
-  bank.platform.eventBus -[async]-> bank.risk.fraudSvc 'Delivers postings, payments, logins for AML monitoring' {
+  bank.platform.eventBus -[async]-> bank.risk.fraudSvc.eventConsumer 'Delivers PostingCommitted, PostingReversed, PaymentInitiated, PaymentCompleted, LoginSucceeded, LoginFailed, DeviceBound' {
     technology 'Kafka'
-  }
-  bank.risk.fraudSvc -[async]-> bank.platform.eventBus 'Publishes FraudAlertRaised, StrFiled' {
-    technology 'Kafka (outbox)'
   }
 
   // ---- Limits -----------------------------------------------------------------
-  bank.risk.limitsSvc -> bank.risk.limitsDb 'Reserves / releases usage atomically' {
-    technology 'JDBC'
-  }
-  bank.platform.eventBus -[async]-> bank.risk.limitsSvc 'Delivers PostingReversed, PaymentFailed (to release reservations)' {
+  bank.platform.eventBus -[async]-> bank.risk.limitsSvc.eventConsumer 'Delivers PostingReversed, PaymentFailed (to release reservations)' {
     technology 'Kafka'
   }
 
   // ---- Audit -------------------------------------------------------------------
-  bank.platform.eventBus -[async]-> bank.risk.auditSvc 'Delivers all business and staff-action events' {
+  bank.platform.eventBus -[async]-> bank.risk.auditSvc.eventConsumer 'Delivers all business and staff-action events, including the restricted audit topic' {
     technology 'Kafka'
-  }
-  bank.risk.auditSvc -> bank.risk.auditSearch 'Indexes audit records' {
-    technology 'HTTPS'
-  }
-  bank.risk.auditSvc -> bank.risk.auditArchive 'Archives hash-chained batches' {
-    technology 'S3 API (Object Lock)'
   }
 
   // ---- Regulatory reporting -----------------------------------------------
-  bank.platform.eventBus -[async]-> bank.risk.regReportingSvc 'Delivers MartPublished, TieOutFailed (gate report runs per business date)' {
+  bank.platform.eventBus -[async]-> bank.risk.regReportingSvc.readinessGate 'Delivers MartPublished, TieOutFailed (gate report runs per business date)' {
     technology 'Kafka'
   }
-  bank.risk.regReportingSvc -> bank.risk.regReportingDb 'Records runs, submissions and sign-off' {
-    technology 'JDBC'
+
+  // ---- Secrets (ADR-0006) ----------------------------------------------------
+  bank.risk -> bank.platform.secretsVault 'Fetch short-lived DB credentials and mTLS certificates' {
+    technology 'HTTPS (Kubernetes auth)'
   }
-  bank.risk.regReportingSvc -> bank.data.analyticsWarehouse 'Reads the regulatory mart' {
-    technology 'ClickHouse native'
-  }
-  bank.risk.regReportingSvc -> cbe 'Submits prudential, statistical and AML reports' {
-    technology 'CBE reporting portal / SFTP'
-  }
-  bank.risk.regReportingSvc -> iscore 'Submits monthly credit data' {
-    technology 'SFTP'
-  }
+
+  // Relationships that start in a microservice are declared on its components: see /model/components
 }

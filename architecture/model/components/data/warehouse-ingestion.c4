@@ -1,0 +1,54 @@
+// =====================================================================
+// Warehouse Ingestion Service: components (C4 Level 3)
+// An event is acknowledged to Kafka only after it is in both the
+// archive and the warehouse. A crash means a repeat, and repeats are
+// removed by event_id (ADR-0011).
+// =====================================================================
+
+model {
+
+  extend bank.data.ingestSvc {
+
+    eventConsumer = component 'Domain Event Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Reads every domain topic in batches, except the restricted audit topic. Commits offsets only after both writes succeed.'
+    }
+
+    schemaValidator = component 'Schema Validator' {
+      technology '[Component: Java, registry client]'
+      description 'Checks each event against its registered schema and tags personal data fields.'
+    }
+
+    archiveWriter = component 'Raw Archive Writer' {
+      technology '[Component: Java, Parquet, S3 client]'
+      description 'Writes hourly Parquet files, partitioned by topic and date, under Object Lock.'
+    }
+
+    warehouseLoader = component 'Warehouse Loader' {
+      technology '[Component: Java, ClickHouse client]'
+      description 'Inserts raw facts in blocks; ReplacingMergeTree removes duplicates.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.data.ingestSvc.eventConsumer -> bank.data.ingestSvc.schemaValidator 'Passes event batch' {
+    technology 'in-process'
+  }
+  bank.data.ingestSvc.schemaValidator -> bank.data.ingestSvc.archiveWriter 'Passes valid events' {
+    technology 'in-process'
+  }
+  bank.data.ingestSvc.schemaValidator -> bank.data.ingestSvc.warehouseLoader 'Passes valid events' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.data.ingestSvc.schemaValidator -> bank.platform.schemaRegistry 'Resolves and validates event schemas' {
+    technology 'HTTPS'
+  }
+  bank.data.ingestSvc.archiveWriter -> bank.data.rawEventArchive 'Archives raw events (Parquet, hourly)' {
+    technology 'S3 API (Object Lock)'
+  }
+  bank.data.ingestSvc.warehouseLoader -> bank.data.analyticsWarehouse 'Inserts raw facts, deduplicated on event_id' {
+    technology 'ClickHouse native'
+  }
+}

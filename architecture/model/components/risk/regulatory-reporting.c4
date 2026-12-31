@@ -1,0 +1,95 @@
+// =====================================================================
+// Regulatory Reporting Service: components (C4 Level 3)
+// A report is built only from a mart that passed the Ledger tie-out,
+// and submitted only after a second person signs it off (ADR-0011).
+// Reports carry customer_id until submission; National IDs are added
+// only while the I-Score file is written (ADR-0016). Suspicious
+// transaction reports are not handled here: see the Fraud & AML Service.
+// =====================================================================
+
+model {
+
+  extend bank.risk.regReportingSvc {
+
+    reportApi = component 'Report API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Compliance officers review, approve and follow up reports.'
+    }
+
+    readinessGate = component 'Mart Readiness Gate' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Releases report runs for a business date on MartPublished; blocks them on TieOutFailed.'
+    }
+
+    reportBuilder = component 'Report Builder' {
+      technology '[Component: Java, report definitions]'
+      description 'Builds CBE returns and I-Score data from versioned mart views, keyed by customer_id.'
+    }
+
+    signOff = component 'Sign-off Control' {
+      technology '[Component: Java, maker-checker]'
+      description 'The person who prepared a report cannot approve it. A changed report needs a new approval.'
+    }
+
+    identityResolver = component 'Identity Resolver' {
+      technology '[Component: Java, gRPC client]'
+      description 'Gets National ID and name for approved I-Score records, in batches. Nothing is stored: values go straight into the encrypted file.'
+    }
+
+    submission = component 'Submission Adapter' {
+      technology '[Component: Java, portal / SFTP client]'
+      description 'Sends approved reports and records acknowledgements. Submits once per report and period.'
+    }
+
+    repository = component 'Report Repository' {
+      technology '[Component: Spring Data JDBC]'
+      description 'Runs, sign-offs, submissions and re-submissions.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.risk.regReportingSvc.reportApi -> bank.risk.regReportingSvc.signOff 'Passes approvals and rejections' {
+    technology 'in-process'
+  }
+  bank.risk.regReportingSvc.submission -> bank.risk.regReportingSvc.identityResolver 'Requests identities for I-Score records' {
+    technology 'in-process'
+  }
+  bank.risk.regReportingSvc.readinessGate -> bank.risk.regReportingSvc.reportBuilder 'Starts report run' {
+    technology 'in-process'
+  }
+  bank.risk.regReportingSvc.reportBuilder -> bank.risk.regReportingSvc.signOff 'Offers report for approval' {
+    technology 'in-process'
+  }
+  bank.risk.regReportingSvc.signOff -> bank.risk.regReportingSvc.submission 'Releases approved report' {
+    technology 'in-process'
+  }
+  bank.risk.regReportingSvc.readinessGate -> bank.risk.regReportingSvc.repository 'Records mart status' {
+    technology 'in-process'
+  }
+  bank.risk.regReportingSvc.reportBuilder -> bank.risk.regReportingSvc.repository 'Stores report' {
+    technology 'in-process'
+  }
+  bank.risk.regReportingSvc.signOff -> bank.risk.regReportingSvc.repository 'Stores approval' {
+    technology 'in-process'
+  }
+  bank.risk.regReportingSvc.submission -> bank.risk.regReportingSvc.repository 'Stores acknowledgement' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.risk.regReportingSvc.repository -> bank.risk.regReportingDb 'Records runs, submissions and sign-off' {
+    technology 'JDBC'
+  }
+  bank.risk.regReportingSvc.reportBuilder -> bank.data.analyticsWarehouse 'Reads the regulatory mart' {
+    technology 'ClickHouse native'
+  }
+  bank.risk.regReportingSvc.identityResolver -> bank.core.customerSvc.lookupApi 'Gets National ID and name by customer_id' {
+    technology 'gRPC, mTLS'
+  }
+  bank.risk.regReportingSvc.submission -> cbe 'Submits prudential and statistical reports' {
+    technology 'CBE reporting portal / SFTP'
+  }
+  bank.risk.regReportingSvc.submission -> iscore 'Submits monthly credit data' {
+    technology 'SFTP, encrypted file'
+  }
+}

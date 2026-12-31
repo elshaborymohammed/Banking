@@ -2,8 +2,8 @@
 
 How the platform is secured, layer by layer. Diagrams are LikeC4 views in the **Security** folder
 (`./gradlew :architecture:likec4Start`); decisions are ADR-0006 (zero trust, secrets and keys),
-ADR-0007 (PCI DSS scope reduction), ADR-0008 (customer authentication), ADR-0009 (Ledger tamper evidence)
-and ADR-0010 (cyber recovery vault).
+ADR-0007 and ADR-0014 (PCI DSS scope reduction), ADR-0008 (customer authentication), ADR-0009 (Ledger tamper evidence)
+ADR-0010 (cyber recovery vault) and ADR-0016 (customer lookup and STR confidentiality).
 
 | View | Level | Shows |
 |---|---|---|
@@ -11,6 +11,7 @@ and ADR-0010 (cyber recovery vault).
 | `securityOperations` | L2 | Vault, HSM, PAM, SIEM, SOC, corporate directory |
 | `securityCde` | L2 | PCI DSS cardholder data environment: card vault, card switch adapter, HSM |
 | `securityIntegrity` | L2 | Ledger seals, database activity monitoring, cyber recovery vault |
+| `recoveryCoverage` | L2 | What the cyber recovery vault backs up |
 | `securityZones` | Deployment | Network trust zones: DMZ, app cluster, CDE, management, HSM, SWIFT zone, analytics zone, recovery vault |
 
 ## 1. Assumptions and regulatory baseline
@@ -43,7 +44,7 @@ Internet ──▶ CDN (static, hashed files only) ──origin fetch──▶ [
                                                    │                                   (per-service DBs)
 Corporate network ──▶ Back-office (internal ingress only)
 Admin network ──▶ [Management zone: PAM ▸ Vault ▸ SIEM] ──▶ recorded sessions to hosts / DBs
-Card schemes ◀──▶ [CDE: Card Switch Adapter ▸ Card Vault ▸ Vault DB] ──▶ [HSM zone]
+Card schemes ◀──▶ [CDE: Card Switch Adapter ▸ Switch DB ▸ Card Vault ▸ Vault DB] ──▶ [HSM zone]
 Payment switches ◀──▶ Payment Switch Adapter (ACL) ──▶ SWIFT secure zone (CSCF) ◀──▶ SWIFT
 Cyber Recovery Vault (isolated) ──pulls, one-way──▶ data tiers   (production cannot reach the vault)
 Data & Analytics namespace ──▶ [Analytics zone: ClickHouse ▸ MinIO raw archive]   (pseudonymised PII, ADR-0011)
@@ -78,7 +79,7 @@ STRIDE per boundary, ranked by likelihood × impact for an Egyptian retail bank.
 - **Device binding at first login:** a device key pair is generated in the Secure Enclave or Android StrongBox, and its public key is registered in IAM. An attestation token is checked at binding and periodically.
 - **Login:** possession (the bound device key) plus knowledge (PIN) or inherence (biometric unlock of the key).
   SMS OTP is used only for the initial binding and recovery, with a SIM-swap check, and never on its own to authorize a payment.
-- **Payments:** step-up authentication with **transaction signing**. The bound device signs amount, beneficiary and nonce, the server verifies it, and the signature is linked to the idempotency key (rule 2).
+- **Payments:** step-up authentication with **transaction signing**. The bound device signs amount, beneficiary and nonce, and the signature is linked to the idempotency key (rule 2). Payments asks IAM to verify it before it reserves limits; without a valid signature the payment stops.
 - **Risk-based controls:** new device or new beneficiary gets reduced limits for a cooling-off period; there are velocity limits; an anomaly forces step-up or blocks.
 - **Sessions:** short-lived access tokens (5–10 min), refresh tokens bound to the device (sender-constrained, DPoP or mTLS), server-side revocation.
 
@@ -102,8 +103,10 @@ STRIDE per boundary, ranked by likelihood × impact for an Egyptian retail bank.
 
 ### 4.5 Data protection
 - **Encryption at rest everywhere:** storage or volume encryption, plus **field-level encryption** for National ID, mobile number and similar fields. Keys are managed by Vault and HSM.
-- **Card data:** a clear PAN exists only in the Card Tokenization Vault in the CDE; everything else uses tokens (ADR-0007). PINs and keys exist only in the HSM.
+- **Card data:** a clear PAN exists only in the Card Tokenization Vault in the CDE; everything else uses tokens (ADR-0007). Card numbers are generated, and PIN, CVV and ARQC checked, inside the CDE (ADR-0014). PINs and keys exist only in the HSM.
 - **Minimization:** events and logs carry `customer_id` and tokens only; log redaction is enforced in the logging library.
+- **Customer lookup (ADR-0016):** services that need a name, mobile number or National ID ask the Customer Lookup API. Each caller gets only its own fields, and every National ID read is audited.
+- **STR confidentiality (ADR-0016):** `StrFiled` and `IdentityRead` go to a restricted topic that only the Audit Trail Service can read.
 - **Residency:** all customer data stays in the two Egyptian data centres, and no cloud storage holds customer data until CBE rules are confirmed (CLAUDE.md).
 - **Retention and deletion** per CBE record-keeping rules. The audit archive is WORM; KYC evidence has a lifecycle policy.
 - **Analytics (ADR-0011):** the warehouse holds tokens and blind indexes, never PANs or clear National IDs. Analysts see pseudonymised marts through ClickHouse row and column policies; query logs go to the SIEM.
@@ -132,7 +135,7 @@ STRIDE per boundary, ranked by likelihood × impact for an Egyptian retail bank.
 - **Fraud and security share signals:** device, IP and behavioural signals flow both ways between SIEM and Fraud & AML.
 
 ### 4.10 Resilience and third parties
-- **Backups:** immutable copies plus an offline copy, with a separate backup administrator domain and quarterly restore tests. DR uses separate credentials from primary.
+- **Backups:** the recovery vault holds Vault, PAM, IAM, Ledger, Customer, Accounts, Payments, Cards, Card Vault, Lending and the audit archive (ADR-0010). Immutable copies plus an offline copy, with a separate backup administrator domain and quarterly restore tests. DR uses separate credentials from primary.
 - **Third parties** (eKYC, SMS aggregator, card processor if bought, SOC provider): security due diligence, data processing agreements, residency guarantees, right to audit, and evidence of penetration tests.
 
 ## 5. Security rules (proposed additions to CLAUDE.md)
@@ -158,7 +161,7 @@ process, configuration or code, not the architecture.
 
 | # | Measure | Closes | Where |
 |---|---|---|---|
-| H1 | **Ledger tamper evidence.** HSM-signed hash-chain seals on the journal, archived to WORM, verified daily | Silent insider or DBA edits to postings (T4) | ADR-0009, `securityIntegrity`, `ledgerComponents` |
+| H1 | **Ledger tamper evidence.** HSM-signed hash-chain seals on the journal, archived to WORM, verified daily | Silent insider or DBA edits to postings (T4) | ADR-0009, `securityIntegrity`, `ledgerSupportComponents` |
 | H2 | **Cyber recovery vault.** Isolated, pull-only, immutable backups with clean-room restore drills | Ransomware that also destroys backups and DR (T6) | ADR-0010, `securityIntegrity`, `securityZones` |
 | H3 | **SWIFT secure zone.** SWIFT Alliance on dedicated hosts behind the Payment Switch Adapter | Bangladesh-Bank-style SWIFT fraud (T5); CSCF mandatory controls | `integrations`, `securityZones` |
 | H4 | **Database activity monitoring.** Independent record of every query on Ledger, card vault and customer databases | Privileged misuse and bulk PII exfiltration (T4, T11) | `securityIntegrity` |

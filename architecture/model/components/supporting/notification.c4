@@ -1,0 +1,72 @@
+// =====================================================================
+// Notification Service: components (C4 Level 3)
+// Delivery is at least once from Kafka, so duplicates are dropped
+// before a message is sent. Marketing needs consent; transaction
+// alerts do not. Events carry only customer_id, so contact details
+// and consent are read from the Customer Service, their owner.
+// =====================================================================
+
+model {
+
+  extend bank.supporting.notificationSvc {
+
+    eventConsumer = component 'Notification Event Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Turns business events into notification requests. Drops duplicates by event_id.'
+    }
+
+    channelSelector = component 'Consent & Channel Selector' {
+      technology '[Component: Java rules]'
+      description 'Chooses SMS, push or email from the message type, consent and customer preference.'
+    }
+
+    renderer = component 'Template Renderer' {
+      technology '[Component: Java template engine]'
+      description 'Fills the Arabic or English template. Masks account and card numbers.'
+    }
+
+    dispatcher = component 'Channel Dispatcher' {
+      technology '[Component: Java, HTTP clients, Resilience4j]'
+      description 'Sends through the provider, retries, and falls back to another channel.'
+    }
+
+    repository = component 'Notification Repository' {
+      technology '[Component: Java, database client]'
+      description 'Templates, processed event IDs and delivery logs.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.supporting.notificationSvc.eventConsumer -> bank.supporting.notificationSvc.channelSelector 'Passes notification request' {
+    technology 'in-process'
+  }
+  bank.supporting.notificationSvc.channelSelector -> bank.supporting.notificationSvc.renderer 'Passes chosen channel and language' {
+    technology 'in-process'
+  }
+  bank.supporting.notificationSvc.renderer -> bank.supporting.notificationSvc.dispatcher 'Passes rendered message' {
+    technology 'in-process'
+  }
+  bank.supporting.notificationSvc.eventConsumer -> bank.supporting.notificationSvc.repository 'Checks for duplicates' {
+    technology 'in-process'
+  }
+  bank.supporting.notificationSvc.renderer -> bank.supporting.notificationSvc.repository 'Reads template' {
+    technology 'in-process'
+  }
+  bank.supporting.notificationSvc.dispatcher -> bank.supporting.notificationSvc.repository 'Writes delivery log' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.supporting.notificationSvc.repository -> bank.supporting.notificationDb 'Reads templates, writes delivery logs' {
+    technology 'MongoDB wire protocol'
+  }
+  bank.supporting.notificationSvc.channelSelector -> bank.core.customerSvc.lookupApi 'Gets mobile number, email, language and consent' {
+    technology 'gRPC, mTLS'
+  }
+  bank.supporting.notificationSvc.channelSelector -> bank.channels.iam 'Gets push tokens of the bound devices' {
+    technology 'HTTPS, mTLS'
+  }
+  bank.supporting.notificationSvc.dispatcher -> messaging 'Sends SMS, push and email' {
+    technology 'HTTPS'
+  }
+}

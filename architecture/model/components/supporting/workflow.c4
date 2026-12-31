@@ -1,0 +1,61 @@
+// =====================================================================
+// Workflow Service: components (C4 Level 3)
+// Handles human tasks only; payment sagas stay in Payments (ADR-0003).
+// The person who created a request can never approve it.
+// =====================================================================
+
+model {
+
+  extend bank.supporting.workflowSvc {
+
+    taskApi = component 'Task API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Services open tasks here; staff list, claim and decide them.'
+    }
+
+    assignmentPolicy = component 'Assignment & Maker-Checker Policy' {
+      technology '[Component: Java rules]'
+      description 'Routes tasks by role and amount, and blocks self-approval.'
+    }
+
+    processEngine = component 'Process Engine' {
+      technology '[Component: Flowable BPMN]'
+      description 'Runs KYC review, credit approval, maker-checker and break investigation, with deadlines and escalation.'
+    }
+
+    decisionPublisher = component 'Decision Publisher' {
+      technology '[Component: Java, Flowable listener]'
+      description 'Writes TaskCompleted to the outbox in the same transaction as the decision.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order; marks rows sent (ADR-0003).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.supporting.workflowSvc.taskApi -> bank.supporting.workflowSvc.assignmentPolicy 'Checks role and maker' {
+    technology 'in-process'
+  }
+  bank.supporting.workflowSvc.assignmentPolicy -> bank.supporting.workflowSvc.processEngine 'Passes allowed actions' {
+    technology 'in-process'
+  }
+  bank.supporting.workflowSvc.processEngine -> bank.supporting.workflowSvc.decisionPublisher 'Reports completed task' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.supporting.workflowSvc.processEngine -> bank.supporting.workflowDb 'Persists process state' {
+    technology 'JDBC'
+  }
+  bank.supporting.workflowSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes TaskCompleted (approval decisions)' {
+    technology 'Kafka (outbox)'
+  }
+  bank.supporting.workflowSvc.decisionPublisher -> bank.supporting.workflowDb 'Inserts outbox row' {
+    technology 'JDBC'
+  }
+  bank.supporting.workflowSvc.outboxRelay -> bank.supporting.workflowDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+}

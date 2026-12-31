@@ -1,0 +1,45 @@
+// =====================================================================
+// Level 2: Container views, Platform and integration.
+// Containers from other domains appear only when they are direct neighbours;
+// a collapsed domain box stands in for "anything in that domain".
+// =====================================================================
+
+views 'L2 · Containers' {
+
+  view platform {
+    title 'Platform & integration'
+    description 'Kafka, schema registry, anti-corruption layers to external switches and the legacy core, HSM and observability.'
+
+    include
+      bank.platform.eventBus,
+      bank.platform.schemaRegistry,
+      bank.platform.paymentSwitchAcl,
+      bank.platform.cardSwitchAcl,
+      bank.platform.legacyCoreAcl,
+      bank.platform.hsm,
+      bank.platform.observability,
+      paymentNetworks,
+      cardSchemes,
+      legacyCore,
+      opsStaff
+
+    autoLayout TopBottom
+  }
+
+  view integrations {
+    title 'External integrations behind anti-corruption layers'
+    description 'R7: every switch and scheme is reached only through an ACL. Domain services never speak ISO 8583 / ISO 20022 directly.'
+
+    include
+      bank.core.paymentsSvc,
+      bank.core.cardsSvc,
+      bank.platform.paymentSwitchAcl,
+      bank.platform.swiftGateway,
+      bank.platform.cardSwitchAcl,
+      bank.platform.hsm,
+      paymentNetworks.*,
+      cardSchemes.*
+
+    autoLayout LeftRight
+  }
+}

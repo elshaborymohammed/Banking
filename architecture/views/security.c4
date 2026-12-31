@@ -1,7 +1,7 @@
 // =====================================================================
 // Security views. See /architecture/doc/SECURITY.md.
 // One level per view: three L2 container views; trust zones are a
-// deployment view (deployment.c4).
+// deployment view (views/deployment.c4).
 // =====================================================================
 
 views 'Security' {
@@ -10,7 +10,7 @@ views 'Security' {
     title 'Edge & customer authentication'
     description '
       Internet traffic reaches the bank only through the WAF. Login binds the device and checks app integrity;
-      payments need step-up authentication on the bound device (ADR-0008). Back-office is not internet-exposed.
+      payments are signed on the bound device, and Payments asks IAM to verify the signature (ADR-0008). Back-office is not internet-exposed.
     '
 
     include
@@ -21,6 +21,7 @@ views 'Security' {
       bank.channels.apiGateway,
       bank.channels.iam,
       bank.channels.iamDb,
+      bank.core.paymentsSvc,
       bank.channels.staticOrigin,
       cdn,
       deviceAttestation,
@@ -44,11 +45,14 @@ views 'Security' {
       bank.platform.secretsVault,
       bank.platform.hsm,
       bank.platform.observability,
+      bank.platform.cardSwitchAcl,
       bank.risk.auditSvc,
       corporateDirectory,
       bank.core
 
     exclude
+      bank.platform.cardSwitchAcl -> bank.core,
+      bank.platform.cardSwitchAcl -> bank.platform.hsm,
       bank.core -> bank.platform.hsm,
       bank.platform.hsm -> bank.core,
       bank.core -> bank.platform.observability,
@@ -60,8 +64,9 @@ views 'Security' {
   view securityCde {
     title 'PCI DSS cardholder data environment'
     description '
-      Clear PANs exist only in the Card Tokenization Vault and in transit through the Card Switch Adapter.
-      Cards Service and everything else hold tokens, which keeps them out of PCI DSS scope (ADR-0007).
+      Clear PANs exist only in the Card Tokenization Vault and in transit through the Card Switch Adapter. PANs are
+      generated, and PIN, CVV and ARQC checked, inside the CDE (ADR-0014). Cards Service sits outside the CDE and holds
+      tokens only. It still connects to the CDE, so it stays in PCI DSS scope with fewer controls, not out of scope.
     '
 
     include
@@ -69,11 +74,13 @@ views 'Security' {
       bank.platform.cardSwitchAcl,
       bank.core.cardVault,
       bank.core.cardVaultDb,
+      bank.platform.cardSwitchDb,
       bank.platform.hsm,
       bank.core.cardsSvc,
-      bank.core.cardsDb
+      bank.core.cardsDb,
+      cardBureau
 
-    style bank.core.cardVault, bank.core.cardVaultDb, bank.platform.cardSwitchAcl {
+    style bank.core.cardVault, bank.core.cardVaultDb, bank.platform.cardSwitchAcl, bank.platform.cardSwitchDb {
       color red
     }
 
@@ -101,5 +108,31 @@ views 'Security' {
       socAnalyst
 
     autoLayout TopBottom
+  }
+
+  view recoveryCoverage {
+    title 'Cyber recovery vault: what is backed up'
+    description '
+      First-priority data for a rebuild after a destructive attack, pulled over a one-way link (ADR-0010). Vault, PAM
+      and IAM are restored first, because the attacker may hold their credentials. The card vault backup contains
+      encrypted PANs, so it sits in its own PCI segment.
+    '
+
+    include
+      bank.platform.backupVault,
+      bank.platform.secretsVault,
+      bank.platform.pam,
+      bank.channels.iamDb,
+      bank.core.ledgerDb,
+      bank.core.customerDb,
+      bank.core.customerDirectoryDb,
+      bank.core.accountsDb,
+      bank.core.paymentsDb,
+      bank.core.cardsDb,
+      bank.core.cardVaultDb,
+      bank.core.lendingDb,
+      bank.risk.auditArchive
+
+    autoLayout LeftRight
   }
 }

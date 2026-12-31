@@ -2,7 +2,8 @@
 // Domain: Platform (C4 Level 2 containers)
 // R5: outbox relays and sagas live inside each service (see the component
 //     views). This file holds the shared runtime: Kafka, the anti-corruption
-//     layers (R7), the HSM and observability.
+//     layers (R7), the SWIFT interface, the HSM and observability.
+// Shared security services are in platform-security.c4.
 // =====================================================================
 
 model {
@@ -26,9 +27,21 @@ model {
     }
 
     cardSwitchAcl = service 'Card Switch Adapter (ACL)' {
-      #acl #money
+      #acl #money #pci
       technology '[Container: Java 21 / jPOS, ISO 8583]'
-      description 'Anti-corruption layer for Meeza / EBC and Visa / Mastercard: message parsing, MAC, stand-in rules.'
+      description 'Anti-corruption layer for Meeza / EBC and Visa / Mastercard, inside the CDE: message parsing, MAC, PIN / CVV / ARQC checks and stand-in (ADR-0014).'
+    }
+
+    cardSwitchDb = database 'Card Switch Database' {
+      #money #pci
+      technology '[Container: PostgreSQL]'
+      description 'Stand-in decisions and the advices Cards has not confirmed yet. Holds tokens, never PANs.'
+    }
+
+    swiftGateway = service 'SWIFT Messaging Interface' {
+      #security #money
+      technology '[Container: SWIFT Alliance Access + Alliance Gateway, in the SWIFT secure zone]'
+      description 'Only path to SWIFTNet. Isolated per SWIFT Customer Security Controls Framework: dedicated hosts, operator MFA, jump server, message signing with SWIFT PKI.'
     }
 
     legacyCoreAcl = service 'Legacy Core Adapter (ACL)' {
@@ -49,43 +62,32 @@ model {
   }
 
   // ---- Anti-corruption layers -> external systems -------------------
-  bank.platform.paymentSwitchAcl -> paymentNetworks.instapay 'Sends / receives instant payments' {
-    technology 'ISO 20022 over MQ / HTTPS'
-  }
-  bank.platform.paymentSwitchAcl -> paymentNetworks.ach 'Submits / receives ACH batches' {
-    technology 'ISO 20022 files, SFTP'
-  }
-  bank.platform.paymentSwitchAcl -> paymentNetworks.rtgs 'Sends high-value payments' {
-    technology 'ISO 20022'
-  }
-  // SWIFT is reached only through the SWIFT secure zone (security.c4, SWIFT CSCF)
-  bank.platform.paymentSwitchAcl -> bank.platform.swiftGateway 'Hands over cross-border messages' {
-    technology 'MQ / file transfer, mTLS'
-  }
   bank.platform.swiftGateway -> paymentNetworks.swift 'Sends / receives cross-border messages' {
     technology 'SWIFTNet (MT / MX), Alliance Gateway'
   }
-  cardSchemes.meeza -> bank.platform.cardSwitchAcl 'Sends authorizations and clearing' {
+  bank.platform.swiftGateway -> bank.platform.hsm 'Signs and verifies with SWIFT PKI keys (dedicated HSM partition)' {
+    technology 'PKCS#11'
+  }
+  bank.platform.swiftGateway -> bank.platform.siem 'Sends operator and message logs' {
+    technology 'Syslog / CEF'
+  }
+  cardSchemes.meeza -> bank.platform.cardSwitchAcl.isoEndpoint 'Sends authorizations and clearing' {
     technology 'ISO 8583 over TCP'
   }
-  cardSchemes.intlSchemes -> bank.platform.cardSwitchAcl 'Sends authorizations and clearing' {
+  cardSchemes.intlSchemes -> bank.platform.cardSwitchAcl.isoEndpoint 'Sends authorizations and clearing' {
     technology 'ISO 8583 over TCP'
-  }
-  bank.platform.cardSwitchAcl -> bank.platform.hsm 'Verifies / generates MACs, translates PIN blocks' {
-    technology 'TCP (host command set)'
-  }
-  bank.platform.legacyCoreAcl -> legacyCore 'Reads accounts and balances' {
-    technology 'Vendor API / DB views'
   }
 
   // ---- Platform internals -----------------------------------------------
   bank.platform.eventBus -> bank.platform.schemaRegistry 'Producers and consumers validate schemas' {
     technology 'HTTPS'
   }
-  bank.channels.iam -> bank.platform.hsm 'Signs tokens with HSM-held keys' {
-    technology 'PKCS#11'
+  bank.platform.observability -> bank.platform.siem 'Forwards security-relevant logs (Kubernetes audit, OS, network)' {
+    technology 'Syslog / CEF'
   }
   opsStaff -> bank.platform.observability 'Monitors SLOs, traces and logs (SRE on-call)' {
     technology 'HTTPS (Grafana)'
   }
+
+  // Relationships that start in a microservice are declared on its components: see /model/components
 }

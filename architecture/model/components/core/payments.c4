@@ -4,6 +4,8 @@
 // R5 The multi-service flow is an orchestrated saga; state and outbox rows
 //    are written in the same local transaction.
 // R6 Limits and fraud are checked synchronously before any posting.
+// S5 The customer's bound device signs every payment; the signature is
+//    verified before limits are reserved (ADR-0008).
 // R7 Switches are reached only through the Payment Switch Adapter (ACL).
 // =====================================================================
 
@@ -23,7 +25,12 @@ model {
 
     paymentSaga = component 'Payment Saga Orchestrator' {
       technology '[Component: Java state machine, persisted]'
-      description 'Validate -> reserve limit -> score -> ledger hold -> send to switch -> post / release. Compensates on failure or timeout.'
+      description 'Validate -> verify signature -> reserve limit -> score -> ledger hold -> send to switch -> post / release. Compensates on failure or timeout.'
+    }
+
+    signatureVerifier = component 'Payment Signature Verifier' {
+      technology '[Component: Java, HTTPS client]'
+      description 'Asks IAM to check the device signature over amount, beneficiary and nonce, bound to the Idempotency-Key. Fails closed. Web payments wait here until the customer approves on the phone. Inbound credits skip this step.'
     }
 
     riskClient = component 'Pre-posting Risk Client' {
@@ -60,6 +67,9 @@ model {
   bank.core.paymentsSvc.paymentSaga -> bank.core.paymentsDb 'Persists saga state and outbox row (one transaction)' {
     technology 'JDBC'
   }
+  bank.core.paymentsSvc.paymentSaga -> bank.core.paymentsSvc.signatureVerifier 'Requests signature check (before limits and fraud)' {
+    technology 'in-process'
+  }
   bank.core.paymentsSvc.paymentSaga -> bank.core.paymentsSvc.riskClient 'Requests limit reservation and fraud score' {
     technology 'in-process'
   }
@@ -74,22 +84,22 @@ model {
   }
 
   // ---- Outbound dependencies --------------------------------------------------
-  bank.core.paymentsSvc.paymentSaga -> bank.core.accountsSvc 'Validates debtor / creditor account status' {
+  bank.core.paymentsSvc.paymentSaga -> bank.core.accountsSvc.validationApi 'Validates debtor / creditor account status' {
     technology 'gRPC'
   }
-  bank.core.paymentsSvc.riskClient -> bank.risk.limitsSvc 'Reserves limit usage (sync, before posting)' {
+  bank.core.paymentsSvc.signatureVerifier -> bank.channels.iam 'Verifies the payment signature with the bound device key' {
+    technology 'HTTPS, mTLS'
+  }
+  bank.core.paymentsSvc.riskClient -> bank.risk.limitsSvc.limitsApi 'Reserves limit usage (sync, before posting)' {
     technology 'gRPC'
   }
-  bank.core.paymentsSvc.riskClient -> bank.risk.fraudSvc 'Scores payment (sync, before posting)' {
+  bank.core.paymentsSvc.riskClient -> bank.risk.fraudSvc.decisionApi 'Scores payment (sync, before posting)' {
     technology 'gRPC'
   }
-  bank.core.paymentsSvc.paymentSaga -> bank.core.ledgerSvc.postingApi 'Holds, posts and reverses entries (idempotent)' {
+  bank.core.paymentsSvc.paymentSaga -> bank.core.ledgerSvc.postingApi 'Holds, posts and reverses entries (key derived from the Idempotency-Key)' {
     technology 'gRPC'
   }
-  bank.core.paymentsSvc.schemeRouter -> bank.platform.paymentSwitchAcl 'Sends outbound payments' {
-    technology 'gRPC'
-  }
-  bank.platform.paymentSwitchAcl -> bank.core.paymentsSvc.inboundHandler 'Delivers inbound credits and status updates' {
+  bank.core.paymentsSvc.schemeRouter -> bank.platform.paymentSwitchAcl.commandApi 'Sends outbound payments (message ID derived from the Idempotency-Key)' {
     technology 'gRPC'
   }
   bank.core.paymentsSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes PaymentInitiated, PaymentCompleted, PaymentFailed' {

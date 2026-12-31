@@ -20,6 +20,7 @@ views {
       cbe,
       paymentNetworks,
       cardSchemes,
+      cardBureau,
       iscore,
       ekycProvider,
       messaging,

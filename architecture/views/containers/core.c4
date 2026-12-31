@@ -1,0 +1,96 @@
+// =====================================================================
+// Level 2: Container views, Core banking.
+// Containers from other domains appear only when they are direct neighbours;
+// a collapsed domain box stands in for "anything in that domain".
+// =====================================================================
+
+views 'L2 · Containers' {
+
+  view coreOnboarding {
+    title 'Core: Customer & KYC, Product catalog, Accounts'
+    description 'Onboarding with eKYC, sanctions screening and account opening. TaskCompleted resumes cases sent to manual review. Accounts holds state, not balances.'
+
+    include
+      bank.core.customerSvc,
+      bank.core.customerDb,
+      bank.core.customerDirectoryDb,
+      bank.core.kycDocStore,
+      bank.core.productSvc,
+      bank.core.productDb,
+      bank.core.accountsSvc,
+      bank.core.accountsDb,
+      bank.core.ledgerSvc,
+      bank.risk.fraudSvc,
+      bank.platform.eventBus,
+      ekycProvider
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.ledgerSvc -> bank.platform.eventBus,
+      bank.risk.fraudSvc -> bank.platform.eventBus,
+      bank.risk.fraudSvc -> bank.core.customerSvc,
+      bank.platform.eventBus -> bank.risk.fraudSvc
+
+
+    autoLayout TopBottom
+  }
+
+  view coreMoney {
+    title 'Core: Payments & Ledger (money path)'
+    description '
+      Only the Ledger changes money (R1). Payments checks limits and fraud synchronously before
+      posting (R6), and reaches switches only through the ACL (R7).
+    '
+
+    include
+      bank.channels.apiGateway,
+      bank.core.paymentsSvc,
+      bank.core.paymentsDb,
+      bank.core.accountsSvc,
+      bank.core.ledgerSvc,
+      bank.core.ledgerDb,
+      bank.risk.limitsSvc,
+      bank.risk.fraudSvc,
+      bank.platform.paymentSwitchAcl,
+      bank.platform.eventBus
+
+    style bank.core.ledgerSvc, bank.core.ledgerDb {
+      color amber
+    }
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.risk.fraudSvc,
+      bank.channels.apiGateway -> bank.risk.limitsSvc,
+      bank.channels.apiGateway -> bank.core.accountsSvc,
+      bank.platform.eventBus -> bank.core.accountsSvc,
+      bank.core.accountsSvc -> bank.platform.eventBus,
+      bank.risk.limitsSvc -> bank.platform.eventBus,
+      bank.risk.fraudSvc -> bank.platform.eventBus
+
+
+    autoLayout TopBottom
+  }
+
+  view coreCardsLending {
+    title 'Core: Cards & Lending'
+    description 'Card authorization via the card switch ACL and HSM; loan origination with I-Score. Both post through the Ledger.'
+
+    include
+      bank.platform.cardSwitchAcl,
+      bank.core.cardsSvc,
+      bank.core.cardsDb,
+      bank.core.cardVault,
+      bank.core.cardsCache,
+      bank.platform.hsm,
+      bank.core.lendingSvc,
+      bank.core.lendingDb,
+      bank.core.ledgerSvc,
+      bank.risk,
+      iscore
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.risk -> iscore
+
+
+    autoLayout TopBottom
+  }
+}

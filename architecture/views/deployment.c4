@@ -1,0 +1,112 @@
+// =====================================================================
+// Deployment views: production with DR, customer shards, analytics tier
+// and network trust zones. The nodes are declared in /model/deployment.c4.
+// =====================================================================
+
+views 'Deployment' {
+
+  deployment view production {
+    title 'Production with DR (money path)'
+    description 'Two Egyptian data centres, primary active / DR warm standby. Ledger and Payments replication is synchronous (RPO 0, ADR-0004).'
+
+    include prod.**
+    // Customer sharding has its own view below
+    exclude
+      prod.primary.apps.customer,
+    // Analytics has its own view below
+      prod.primary.apps.ingest,
+      prod.primary.apps.transform,
+      prod.primary.apps.bi,
+      prod.primary.analytics,
+      prod.primary.analytics.**,
+      prod.dr.analytics,
+      prod.dr.analytics.**,
+      prod.primary.customerData,
+      prod.primary.customerData.**,
+    // Security zones have their own view below
+      prod.primary.cde,
+      prod.primary.cde.**,
+      prod.primary.mgmt,
+      prod.primary.mgmt.**,
+      prod.primary.swift,
+      prod.primary.swift.**,
+      prod.vault,
+      prod.vault.**
+
+    autoLayout LeftRight
+  }
+
+  deployment view customerShards {
+    title 'Customer Database shards (primary site)'
+    description '
+      256 logical buckets over 4 PostgreSQL shard clusters (64 buckets each) plus an unsharded directory cluster.
+      The Customer service holds one connection pool per shard. Each cluster replicates asynchronously to the
+      DR site (not drawn). Adding shards moves buckets; see ADR-0005.
+    '
+
+    include
+      prod.primary.apps.customer,
+      prod.primary.customerData,
+      prod.primary.customerData.**
+
+    autoLayout TopBottom
+  }
+
+  deployment view analyticsTier {
+    title 'Analytics tier with DR (ADR-0011)'
+    description '
+      Data & Analytics workloads run in their own namespace of the application cluster; ClickHouse and MinIO run on
+      dedicated VMs, apart from the money path. Replication to DR is asynchronous: anything lost is rebuilt by
+      replaying the raw event archive.
+    '
+
+    include
+      prod.primary.data.kafka,
+      prod.primary.apps,
+      prod.primary.apps.ingest,
+      prod.primary.apps.transform,
+      prod.primary.apps.bi,
+      prod.primary.analytics,
+      prod.primary.analytics.**,
+      prod.dr.analytics,
+      prod.dr.analytics.**
+    // Hide edges rolled up to the cluster frame (DR replicas are fed by replication only)
+    exclude
+      prod.primary.data.kafka -> prod.primary.apps,
+      prod.primary.apps -> prod.primary.data.kafka,
+      prod.primary.apps -> prod.dr.analytics.**
+
+    autoLayout LeftRight
+  }
+
+  deployment view securityZones {
+    title 'Network trust zones (primary site)'
+    description '
+      Internet -> DMZ (WAF, API gateway) -> application cluster (Istio mTLS, default-deny) -> data tiers.
+      The PCI DSS cardholder data environment and the management zone are separate segments with their own firewall rules;
+      the HSM sits in its own zone; the analytics zone holds pseudonymised PII (ADR-0011). Only the WAF is internet-facing. See SECURITY.md.
+    '
+
+    include
+      prod.primary.dmz,
+      prod.primary.dmz.**,
+      prod.primary.apps,
+      prod.primary.apps.payments,
+      prod.primary.apps.ledger,
+      prod.primary.apps.iam,
+      prod.primary.cde,
+      prod.primary.cde.**,
+      prod.primary.mgmt,
+      prod.primary.mgmt.**,
+      prod.primary.secure,
+      prod.primary.secure.**,
+      prod.primary.swift,
+      prod.primary.swift.**,
+      prod.primary.analytics,
+      prod.primary.analytics.**,
+      prod.vault,
+      prod.vault.**
+
+    autoLayout TopBottom
+  }
+}

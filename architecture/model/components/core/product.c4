@@ -1,0 +1,58 @@
+// =====================================================================
+// Product Catalog Service: components (C4 Level 3)
+// Published product versions are immutable and effective-dated, so an
+// old contract can always be priced with the terms it was sold under.
+// =====================================================================
+
+model {
+
+  extend bank.core.productSvc {
+
+    queryApi = component 'Product Query API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Returns product terms by code and effective date, or by exact version.'
+    }
+
+    adminApi = component 'Product Admin API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Staff draft, approve and publish product versions.'
+    }
+
+    versionManager = component 'Product Version Manager' {
+      technology '[Component: Java domain model]'
+      description 'Draft -> approved -> published. The author cannot approve. A published version is never edited; a change creates a new version.'
+    }
+
+    repository = component 'Product Repository' {
+      technology '[Component: Spring Data JDBC]'
+      description 'Reads and writes versions. Writes the outbox row in the same transaction as a publication.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order; marks rows sent (ADR-0003).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.core.productSvc.queryApi -> bank.core.productSvc.repository 'Reads the version valid on a date' {
+    technology 'in-process'
+  }
+  bank.core.productSvc.adminApi -> bank.core.productSvc.versionManager 'Passes drafts and approvals' {
+    technology 'in-process'
+  }
+  bank.core.productSvc.versionManager -> bank.core.productSvc.repository 'Stores drafts and published versions' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.core.productSvc.repository -> bank.core.productDb 'Reads / writes product versions' {
+    technology 'JDBC'
+  }
+  bank.core.productSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes ProductVersionPublished' {
+    technology 'Kafka (outbox)'
+  }
+  bank.core.productSvc.outboxRelay -> bank.core.productDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+}

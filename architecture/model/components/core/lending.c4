@@ -1,0 +1,118 @@
+// =====================================================================
+// Lending Service: components (C4 Level 3)
+// Origination ends with a signed contract; servicing owns every money
+// movement after that. All postings go to the Ledger with an
+// idempotency key.
+// =====================================================================
+
+model {
+
+  extend bank.core.lendingSvc {
+
+    loanApi = component 'Loan API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Loan applications and loan enquiries. Writes carry an Idempotency-Key.'
+    }
+
+    servicingApi = component 'Servicing API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Called by the End-of-Day Batch to bill instalments and age arrears. Posts to the date being closed.'
+    }
+
+    taskEvents = component 'Task Decision Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Reads TaskCompleted for credit approvals. Drops duplicates by event_id.'
+    }
+
+    idempotencyGuard = component 'Idempotency Guard' {
+      technology '[Component: Java, idempotency table]'
+      description 'Runs each application request and each business-date run once.'
+    }
+
+    origination = component 'Loan Origination' {
+      technology '[Component: Java state machine]'
+      description 'Application -> credit decision -> approval -> contract. Uses the product version valid on the application date.'
+    }
+
+    creditDecision = component 'Credit Decision Engine' {
+      technology '[Component: Java rules]'
+      description 'Scores the application with the I-Score report and affordability rules.'
+    }
+
+    servicing = component 'Loan Servicing' {
+      technology '[Component: Java domain model]'
+      description 'Disbursement, schedules, interest, repayments, arrears and provisioning inputs.'
+    }
+
+    repository = component 'Loan Repository' {
+      technology '[Component: Spring Data JDBC]'
+      description 'Applications, contracts and schedules, with the outbox row in the same transaction.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order; marks rows sent (ADR-0003).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.core.lendingSvc.loanApi -> bank.core.lendingSvc.idempotencyGuard 'Checks Idempotency-Key' {
+    technology 'in-process'
+  }
+  bank.core.lendingSvc.servicingApi -> bank.core.lendingSvc.idempotencyGuard 'Checks business date and run' {
+    technology 'in-process'
+  }
+  bank.core.lendingSvc.idempotencyGuard -> bank.core.lendingSvc.origination 'Passes new applications' {
+    technology 'in-process'
+  }
+  bank.core.lendingSvc.idempotencyGuard -> bank.core.lendingSvc.servicing 'Passes new servicing runs' {
+    technology 'in-process'
+  }
+  bank.core.lendingSvc.taskEvents -> bank.core.lendingSvc.origination 'Resumes the application with the decision' {
+    technology 'in-process'
+  }
+  bank.core.lendingSvc.origination -> bank.core.lendingSvc.creditDecision 'Requests credit decision' {
+    technology 'in-process'
+  }
+  bank.core.lendingSvc.origination -> bank.core.lendingSvc.servicing 'Hands over the signed contract' {
+    technology 'in-process'
+  }
+  bank.core.lendingSvc.origination -> bank.core.lendingSvc.repository 'Stores application and contract' {
+    technology 'in-process'
+  }
+  bank.core.lendingSvc.servicing -> bank.core.lendingSvc.repository 'Stores schedules and arrears' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.core.lendingSvc.repository -> bank.core.lendingDb 'Reads / writes applications and contracts' {
+    technology 'JDBC'
+  }
+  bank.core.lendingSvc.origination -> bank.core.productSvc.queryApi 'Reads loan product terms' {
+    technology 'gRPC'
+  }
+  bank.core.lendingSvc.creditDecision -> bank.core.customerSvc.lookupApi 'Gets National ID for the I-Score inquiry' {
+    technology 'gRPC, mTLS'
+  }
+  bank.core.lendingSvc.creditDecision -> iscore 'Pulls credit reports' {
+    technology 'HTTPS'
+  }
+  bank.core.lendingSvc.origination -> bank.supporting.workflowSvc.taskApi 'Opens credit approval tasks' {
+    technology 'HTTPS / JSON'
+  }
+  bank.core.lendingSvc.servicing -> bank.core.ledgerSvc.postingApi 'Posts disbursements, repayments and interest (idempotent)' {
+    technology 'gRPC'
+  }
+  bank.core.lendingSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes LoanDisbursed, InstalmentDue, LoanInArrears' {
+    technology 'Kafka (outbox)'
+  }
+  bank.core.lendingSvc.origination -> bank.supporting.documentSvc.documentApi 'Generates loan contracts' {
+    technology 'HTTPS / JSON'
+  }
+  bank.core.lendingSvc.idempotencyGuard -> bank.core.lendingDb 'Reads / inserts idempotency records' {
+    technology 'JDBC'
+  }
+  bank.core.lendingSvc.outboxRelay -> bank.core.lendingDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+}

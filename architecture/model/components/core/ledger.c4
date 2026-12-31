@@ -1,0 +1,113 @@
+// =====================================================================
+// Ledger Service: components (C4 Level 3)
+// R1 only writer of money; double-entry, append-only, immutable.
+// R2 idempotency key stored in the Ledger database.
+// R3 strong consistency: journal, customer balance snapshot, idempotency record
+//    and outbox row are written in ONE ACID transaction. Internal accounts
+//    (settlement, fees, suspense) get their journal legs in the same transaction,
+//    but their snapshot is rolled up later, so they are never a hot row (ADR-0015).
+// =====================================================================
+
+model {
+
+  extend bank.core.ledgerSvc {
+
+    postingApi = component 'Posting API' {
+      technology '[Component: gRPC endpoint]'
+      description 'PostTransaction(idempotencyKey, businessDate, legs[]). Holds, postings and reversals. No updates or deletes exist.'
+    }
+
+    queryApi = component 'Account & Balance Query API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Opens ledger accounts; returns available / ledger balance and statement lines, now or as of a business date (postings dated later are left out). Internal account balance = last roll-up + later postings, so it is always exact.'
+    }
+
+    idempotencyGuard = component 'Idempotency Guard' {
+      technology '[Component: Java, idempotency table]'
+      description 'Returns the stored result for a repeated key; rejects a reused key with a different payload.'
+    }
+
+    postingEngine = component 'Posting Engine' {
+      technology '[Component: Java domain model]'
+      description 'Validates sum(debits) = sum(credits) per currency, account state and funds; appends journal entry and postings.'
+    }
+
+    balanceProjector = component 'Balance Projector' {
+      technology '[Component: Java]'
+      description 'Updates customer balance snapshots in the same transaction (row lock per account, ordered to avoid deadlocks). Skips internal accounts.'
+    }
+
+    internalRollup = component 'Internal Balance Roll-up' {
+      technology '[Component: Java, scheduled]'
+      description 'Adds committed postings to the snapshots of internal accounts every few seconds, outside the posting transaction. Takes no lock on the posting path (ADR-0015).'
+    }
+
+    businessDate = component 'Business Date Controller' {
+      technology '[Component: Java]'
+      description 'Moves a date through OPEN, CUT_OFF and CLOSED. After cut-off, customer postings go to the next date; only end-of-day and loan servicing may still post to the old one. Each change of state waits for postings already in progress on that date. Closing records control totals (ADR-0017).'
+    }
+
+    integritySealer = component 'Integrity Sealer' {
+      #security
+      technology '[Component: Java, SHA-256 hash chain + HSM-signed block seals]'
+      description 'After commit, reads the journal in commit-sequence order, chains entry hashes into blocks and signs each block root with an HSM key. Re-verifies the whole chain daily. Off the posting path, so no throughput cost.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Reads committed outbox rows in order and publishes them to Kafka; marks rows sent.'
+    }
+  }
+
+  // ---- Inside the Ledger --------------------------------------------------
+  bank.core.ledgerSvc.postingApi -> bank.core.ledgerSvc.idempotencyGuard 'Checks idempotency key' {
+    technology 'in-process'
+  }
+  bank.core.ledgerSvc.idempotencyGuard -> bank.core.ledgerSvc.postingEngine 'Passes new requests' {
+    technology 'in-process'
+  }
+  bank.core.ledgerSvc.idempotencyGuard -> bank.core.ledgerDb 'Reads / inserts idempotency records' {
+    technology 'JDBC'
+  }
+  bank.core.ledgerSvc.postingEngine -> bank.core.ledgerSvc.businessDate 'Resolves the open business date' {
+    technology 'in-process'
+  }
+  bank.core.ledgerSvc.postingEngine -> bank.core.ledgerSvc.balanceProjector 'Applies postings to customer balances' {
+    technology 'in-process'
+  }
+  bank.core.ledgerSvc.postingEngine -> bank.core.ledgerDb 'Appends journal, postings and outbox row (one transaction)' {
+    technology 'JDBC, SERIALIZABLE'
+  }
+  bank.core.ledgerSvc.balanceProjector -> bank.core.ledgerDb 'Updates customer balance snapshots' {
+    technology 'JDBC, SELECT ... FOR UPDATE'
+  }
+  bank.core.ledgerSvc.internalRollup -> bank.core.ledgerDb 'Reads new postings, updates internal account snapshots' {
+    technology 'JDBC, READ COMMITTED'
+  }
+  bank.core.ledgerSvc.queryApi -> bank.core.ledgerDb 'Reads balances and statement lines' {
+    technology 'JDBC (read replica for statements)'
+  }
+  bank.core.ledgerSvc.businessDate -> bank.core.ledgerDb 'Stores business calendar state' {
+    technology 'JDBC'
+  }
+  bank.core.ledgerSvc.outboxRelay -> bank.core.ledgerDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+  bank.core.ledgerSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes one event per journal entry (PostingCommitted or PostingReversed), and BusinessDateClosed with control totals' {
+    technology 'Kafka (idempotent producer)'
+  }
+
+  // ---- Tamper evidence (ADR-0009) -------------------------------------------
+  bank.core.ledgerSvc.integritySealer -> bank.core.ledgerDb 'Reads committed journal in order; stores block seals' {
+    technology 'JDBC (read-only role on journal tables)'
+  }
+  bank.core.ledgerSvc.integritySealer -> bank.platform.hsm 'Signs block roots (non-exportable signing key)' {
+    technology 'PKCS#11'
+  }
+  bank.core.ledgerSvc.integritySealer -[async]-> bank.platform.eventBus 'Publishes LedgerBlockSealed (archived to WORM by Audit)' {
+    technology 'Kafka (via outbox)'
+  }
+  bank.core.ledgerSvc.integritySealer -> bank.platform.siem 'Raises critical alert on hash-chain mismatch' {
+    technology 'Syslog / CEF'
+  }
+}

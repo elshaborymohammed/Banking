@@ -12,13 +12,13 @@ model {
     // ---- Ingestion and storage -----------------------------------------
     ingestSvc = service 'Warehouse Ingestion Service' {
       technology '[Container: Java 21 / Spring Boot (Kafka consumer)]'
-      description 'Consumes every domain topic, validates schemas, archives raw events and loads them into ClickHouse. Idempotent on event_id.'
+      description 'Consumes every domain topic except the restricted audit topic, validates schemas, archives raw events and loads them into ClickHouse. Idempotent on event_id.'
     }
     rawEventArchive = objectstore 'Raw Event Archive' {
       #pii
       #regulatory
       technology '[Container: S3-compatible object storage (MinIO, on-prem Egypt), Parquet, Object Lock]'
-      description 'Immutable copy of every event, kept beyond Kafka retention so the warehouse can be rebuilt by replay.'
+      description 'Immutable copy of every ingested event, kept beyond Kafka retention so the warehouse can be rebuilt by replay.'
     }
     analyticsWarehouse = database 'Analytics Warehouse' {
       #pii
@@ -44,30 +44,12 @@ model {
   }
 
   // ---- Ingestion ---------------------------------------------------------------
-  bank.platform.eventBus -[async]-> bank.data.ingestSvc 'Delivers all domain events (postings, payments, accounts, loans, cards, customers)' {
+  bank.platform.eventBus -[async]-> bank.data.ingestSvc.eventConsumer 'Delivers all domain events (postings, payments, accounts, loans, cards, customers), except the restricted audit topic' {
     technology 'Kafka'
-  }
-  bank.data.ingestSvc -> bank.platform.schemaRegistry 'Resolves and validates event schemas' {
-    technology 'HTTPS'
-  }
-  bank.data.ingestSvc -> bank.data.rawEventArchive 'Archives raw events (Parquet, hourly)' {
-    technology 'S3 API (Object Lock)'
-  }
-  bank.data.ingestSvc -> bank.data.analyticsWarehouse 'Inserts raw facts, deduplicated on event_id' {
-    technology 'ClickHouse native'
   }
 
   // ---- Transformation -----------------------------------------------------------
-  bank.platform.eventBus -[async]-> bank.data.transformSvc 'Delivers BusinessDateClosed, GlDayClosed (start the daily run)' {
-    technology 'Kafka'
-  }
-  bank.data.transformSvc -> bank.data.analyticsWarehouse 'Builds marts, runs data tests and the Ledger / GL tie-out' {
-    technology 'ClickHouse native'
-  }
-  bank.data.transformSvc -> bank.data.rawEventArchive 'Replays raw events to rebuild the warehouse' {
-    technology 'S3 API'
-  }
-  bank.data.transformSvc -[async]-> bank.platform.eventBus 'Publishes MartPublished, TieOutFailed' {
+  bank.platform.eventBus -[async]-> bank.data.transformSvc.runTrigger 'Delivers BusinessDateClosed, GlDayClosed (start the daily run)' {
     technology 'Kafka'
   }
 
@@ -87,4 +69,6 @@ model {
   bank.data.analyticsWarehouse -> bank.platform.siem 'Ships query and access logs' {
     technology 'Syslog / Kafka'
   }
+
+  // Relationships that start in a microservice are declared on its components: see /model/components
 }

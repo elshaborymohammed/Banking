@@ -9,7 +9,7 @@ model {
     // ---- Notifications -----------------------------------------------
     notificationSvc = service 'Notification Service' {
       technology '[Container: Java 21 / Spring Boot (Kafka consumer)]'
-      description 'Transaction alerts, OTP fallback, marketing consents. Arabic / English templates.'
+      description 'Transaction alerts, OTP fallback, marketing messages with consent. Arabic / English templates.'
     }
     notificationDb = database 'Notification Store' {
       #optional
@@ -52,7 +52,7 @@ model {
     // ---- End-of-day batch ---------------------------------------
     eodBatch = service 'End-of-Day Batch' {
       technology '[Container: Java 21 / Spring Batch (scheduled)]'
-      description 'Business-date roll, interest accrual and fee runs, loan billing, statement triggers. Idempotent per business date.'
+      description 'Takes the business date from cut-off to close: interest and fee runs, loan billing, statement triggers. Idempotent per business date (ADR-0017).'
     }
     eodDb = database 'Batch Job Repository' {
       technology '[Container: PostgreSQL]'
@@ -72,74 +72,24 @@ model {
   }
 
   // ---- Notifications -----------------------------------------------------------
-  bank.platform.eventBus -[async]-> bank.supporting.notificationSvc 'Delivers PaymentCompleted, AuthorizationDecided, InstalmentDue' {
+  bank.platform.eventBus -[async]-> bank.supporting.notificationSvc.eventConsumer 'Delivers PaymentCompleted, AuthorizationDecided, InstalmentDue' {
     technology 'Kafka'
-  }
-  bank.supporting.notificationSvc -> bank.supporting.notificationDb 'Reads templates, writes delivery logs' {
-    technology 'MongoDB wire protocol'
-  }
-  bank.supporting.notificationSvc -> messaging 'Sends SMS, push and email' {
-    technology 'HTTPS'
-  }
-
-  // ---- Documents ---------------------------------------------------------------
-  bank.supporting.documentSvc -> bank.supporting.documentStore 'Stores generated documents' {
-    technology 'S3 API'
-  }
-  bank.core.lendingSvc -> bank.supporting.documentSvc 'Generates loan contracts' {
-    technology 'HTTPS / JSON'
-  }
-
-  // ---- Workflow --------------------------------------------------------------
-  bank.supporting.workflowSvc -> bank.supporting.workflowDb 'Persists process state' {
-    technology 'JDBC'
-  }
-  bank.supporting.workflowSvc -[async]-> bank.platform.eventBus 'Publishes TaskCompleted (approval decisions)' {
-    technology 'Kafka (outbox)'
   }
 
   // ---- Reconciliation -------------------------------------------------------
-  bank.platform.eventBus -[async]-> bank.supporting.reconSvc 'Delivers PostingCommitted, PaymentCompleted' {
+  bank.platform.eventBus -[async]-> bank.supporting.reconSvc.eventConsumer 'Delivers PostingCommitted, PostingReversed, PaymentCompleted, TaskCompleted, TieOutFailed' {
     technology 'Kafka'
-  }
-  bank.platform.paymentSwitchAcl -> bank.supporting.reconSvc 'Delivers settlement reports' {
-    technology 'SFTP drop / gRPC'
-  }
-  bank.platform.cardSwitchAcl -> bank.supporting.reconSvc 'Delivers scheme clearing files' {
-    technology 'SFTP drop / gRPC'
-  }
-  bank.supporting.reconSvc -> bank.supporting.reconDb 'Stores matches and breaks' {
-    technology 'JDBC'
-  }
-  bank.supporting.reconSvc -> bank.supporting.workflowSvc 'Opens break investigation tasks' {
-    technology 'HTTPS / JSON'
-  }
-
-  // ---- End-of-day batch ------------------------------------------------------
-  bank.supporting.eodBatch -> bank.supporting.eodDb 'Checkpoints jobs' {
-    technology 'JDBC'
-  }
-  bank.supporting.eodBatch -[async]-> bank.platform.eventBus 'Publishes BusinessDateClosed' {
-    technology 'Kafka (outbox)'
-  }
-  bank.supporting.eodBatch -> bank.core.ledgerSvc.postingApi 'Posts accruals and fees (idempotent per business date)' {
-    technology 'gRPC'
-  }
-  bank.supporting.eodBatch -> bank.core.lendingSvc 'Triggers instalment billing and arrears ageing' {
-    technology 'gRPC'
-  }
-  bank.supporting.eodBatch -> bank.supporting.documentSvc 'Triggers monthly statements' {
-    technology 'HTTPS / JSON'
   }
 
   // ---- General ledger ----------------------------------------------------
-  bank.platform.eventBus -[async]-> bank.supporting.glSvc 'Delivers PostingCommitted' {
+  bank.platform.eventBus -[async]-> bank.supporting.glSvc.postingConsumer 'Delivers PostingCommitted, PostingReversed, BusinessDateClosed' {
     technology 'Kafka'
   }
-  bank.supporting.glSvc -> bank.supporting.glDb 'Writes GL balances' {
-    technology 'JDBC'
+
+  // ---- Secrets (ADR-0006) ----------------------------------------------------
+  bank.supporting -> bank.platform.secretsVault 'Fetch short-lived DB credentials and mTLS certificates' {
+    technology 'HTTPS (Kubernetes auth)'
   }
-  bank.supporting.glSvc -[async]-> bank.platform.eventBus 'Publishes GlDayClosed' {
-    technology 'Kafka (outbox)'
-  }
+
+  // Relationships that start in a microservice are declared on its components: see /model/components
 }

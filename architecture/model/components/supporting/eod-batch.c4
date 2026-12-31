@@ -1,0 +1,89 @@
+// =====================================================================
+// End-of-Day Batch: components (C4 Level 3)
+// Starts with cut-off: customer postings move to the next date while the
+// jobs still post to the old one. The date closes only after every job
+// has finished (ADR-0017). Every job is idempotent per business date and
+// restarts from its last checkpoint.
+// =====================================================================
+
+model {
+
+  extend bank.supporting.eodBatch {
+
+    scheduler = component 'Batch Scheduler' {
+      technology '[Component: Spring scheduler, single active instance]'
+      description 'Starts the run at cut-off according to the business calendar.'
+    }
+
+    dayClose = component 'Day-close Orchestrator' {
+      technology '[Component: Spring Batch job flow]'
+      description 'Runs the steps in order: cut-off, interest and fees, loan billing, close, statements. If a step fails, the date stays at cut-off and operations are alerted.'
+    }
+
+    accrualJob = component 'Interest & Fee Job' {
+      technology '[Component: Spring Batch]'
+      description 'Calculates interest and fees in partitions from end-of-day balances and product terms. Posts them to the date being closed, with a key per account and date.'
+    }
+
+    loanBillingJob = component 'Loan Billing Job' {
+      technology '[Component: Spring Batch]'
+      description 'Asks Lending to bill due instalments and age arrears.'
+    }
+
+    statementJob = component 'Statement Job' {
+      technology '[Component: Spring Batch]'
+      description 'Requests monthly statements at month end.'
+    }
+
+    jobRepository = component 'Job Repository Adapter' {
+      technology '[Component: Spring Batch JobRepository]'
+      description 'Executions, checkpoints and calendar.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.supporting.eodBatch.scheduler -> bank.supporting.eodBatch.dayClose 'Starts run for a business date' {
+    technology 'in-process'
+  }
+  bank.supporting.eodBatch.dayClose -> bank.supporting.eodBatch.accrualJob 'Runs step' {
+    technology 'in-process'
+  }
+  bank.supporting.eodBatch.dayClose -> bank.supporting.eodBatch.loanBillingJob 'Runs step' {
+    technology 'in-process'
+  }
+  bank.supporting.eodBatch.dayClose -> bank.supporting.eodBatch.statementJob 'Runs step' {
+    technology 'in-process'
+  }
+  bank.supporting.eodBatch.dayClose -> bank.supporting.eodBatch.jobRepository 'Stores run state' {
+    technology 'in-process'
+  }
+  bank.supporting.eodBatch.accrualJob -> bank.supporting.eodBatch.jobRepository 'Stores checkpoints' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.supporting.eodBatch.dayClose -> bank.core.ledgerSvc.businessDate 'Moves the date to cut-off, then closes it after the last job' {
+    technology 'gRPC'
+  }
+  bank.supporting.eodBatch.jobRepository -> bank.supporting.eodDb 'Checkpoints jobs' {
+    technology 'JDBC'
+  }
+  bank.supporting.eodBatch.accrualJob -> bank.core.accountsSvc.servicingApi 'Lists accounts with their product version' {
+    technology 'gRPC'
+  }
+  bank.supporting.eodBatch.accrualJob -> bank.core.productSvc.queryApi 'Reads interest rates and fees' {
+    technology 'gRPC'
+  }
+  bank.supporting.eodBatch.accrualJob -> bank.core.ledgerSvc.queryApi 'Reads balances as of the date being closed' {
+    technology 'gRPC'
+  }
+  bank.supporting.eodBatch.accrualJob -> bank.core.ledgerSvc.postingApi 'Posts accruals and fees (idempotent per business date)' {
+    technology 'gRPC'
+  }
+  bank.supporting.eodBatch.loanBillingJob -> bank.core.lendingSvc.servicingApi 'Triggers instalment billing and arrears ageing' {
+    technology 'gRPC'
+  }
+  bank.supporting.eodBatch.statementJob -> bank.supporting.documentSvc.documentApi 'Triggers monthly statements' {
+    technology 'HTTPS / JSON'
+  }
+}

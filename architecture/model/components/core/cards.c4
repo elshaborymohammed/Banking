@@ -1,0 +1,116 @@
+// =====================================================================
+// Cards Service: components (C4 Level 3)
+// Never sees a clear PAN, PIN or CVV. The Card Switch Adapter checks
+// PIN, CVV and ARQC inside the CDE and sends a card token with the
+// results (ADR-0014). This service then checks status, limits and
+// fraud before a ledger hold is placed. The risk client fails closed.
+// =====================================================================
+
+model {
+
+  extend bank.core.cardsSvc {
+
+    cardApi = component 'Card Management API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Issue, activate, block and replace cards; writes carry an Idempotency-Key.'
+    }
+
+    switchApi = component 'Authorization & Clearing API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Receives authorizations, stand-in advices and clearing with a card token and the PIN, CVV and ARQC results. Already translated from ISO 8583.'
+    }
+
+    idempotencyGuard = component 'Idempotency Guard' {
+      technology '[Component: Java, idempotency table]'
+      description 'Returns the stored decision for a repeated scheme reference; rejects a reused key with different content.'
+    }
+
+    issuing = component 'Card Issuing & Lifecycle' {
+      technology '[Component: Java state machine]'
+      description 'Creates cards and manages their status. The vault generates the PAN and returns only a token.'
+    }
+
+    authorizationEngine = component 'Authorization Engine' {
+      technology '[Component: Java]'
+      description 'Checks card status, the PIN / CVV / ARQC results, open-to-buy and risk, then approves or declines.'
+    }
+
+    riskClient = component 'Pre-posting Risk Client' {
+      technology '[Component: gRPC clients, Resilience4j]'
+      description 'Calls Limits and Fraud with strict timeouts. Fails closed: no decision means decline.'
+    }
+
+    clearing = component 'Clearing & Dispute Processor' {
+      technology '[Component: Java]'
+      description 'Matches clearing records to authorizations, captures or releases holds, handles chargebacks.'
+    }
+
+    ledgerClient = component 'Ledger Posting Client' {
+      technology '[Component: gRPC client]'
+      description 'Places holds and posts clearing with an idempotency key taken from the scheme reference.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order; marks rows sent (ADR-0003).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.core.cardsSvc.cardApi -> bank.core.cardsSvc.issuing 'Requests card changes' {
+    technology 'in-process'
+  }
+  bank.core.cardsSvc.switchApi -> bank.core.cardsSvc.idempotencyGuard 'Checks scheme reference' {
+    technology 'in-process'
+  }
+  bank.core.cardsSvc.idempotencyGuard -> bank.core.cardsSvc.authorizationEngine 'Passes new authorizations' {
+    technology 'in-process'
+  }
+  bank.core.cardsSvc.idempotencyGuard -> bank.core.cardsSvc.clearing 'Passes new clearing records' {
+    technology 'in-process'
+  }
+  bank.core.cardsSvc.authorizationEngine -> bank.core.cardsSvc.riskClient 'Requests limit and fraud decisions' {
+    technology 'in-process'
+  }
+  bank.core.cardsSvc.authorizationEngine -> bank.core.cardsSvc.ledgerClient 'Places hold' {
+    technology 'in-process'
+  }
+  bank.core.cardsSvc.clearing -> bank.core.cardsSvc.ledgerClient 'Posts clearing' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.core.cardsSvc.authorizationEngine -> bank.core.cardsDb 'Reads / writes cards and authorizations' {
+    technology 'JDBC'
+  }
+  bank.core.cardsSvc.authorizationEngine -> bank.core.cardsCache 'Reads open-to-buy and card status' {
+    technology 'RESP'
+  }
+  bank.core.cardsSvc.riskClient -> bank.risk.fraudSvc.decisionApi 'Scores authorization (sync)' {
+    technology 'gRPC'
+  }
+  bank.core.cardsSvc.riskClient -> bank.risk.limitsSvc.limitsApi 'Checks card and channel limits (sync)' {
+    technology 'gRPC'
+  }
+  bank.core.cardsSvc.ledgerClient -> bank.core.ledgerSvc.postingApi 'Posts authorization holds and clearing (idempotent)' {
+    technology 'gRPC'
+  }
+  bank.core.cardsSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes CardIssued, AuthorizationDecided, ClearingPosted' {
+    technology 'Kafka (outbox)'
+  }
+  bank.core.cardsSvc.issuing -> bank.core.cardVault.tokenApi 'Requests a new card; receives a token, never a PAN' {
+    technology 'gRPC, mTLS'
+  }
+  bank.core.cardsSvc.idempotencyGuard -> bank.core.cardsDb 'Reads / inserts idempotency records' {
+    technology 'JDBC'
+  }
+  bank.core.cardsSvc.issuing -> bank.core.cardsDb 'Reads / writes card records' {
+    technology 'JDBC'
+  }
+  bank.core.cardsSvc.clearing -> bank.core.cardsDb 'Reads / writes clearing and disputes' {
+    technology 'JDBC'
+  }
+  bank.core.cardsSvc.outboxRelay -> bank.core.cardsDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+}

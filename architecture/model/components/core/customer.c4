@@ -19,9 +19,19 @@ model {
       description 'Onboarding, profile, KYC status. Every write carries an Idempotency-Key. Reads are addressed by customer_id.'
     }
 
+    lookupApi = component 'Customer Lookup API' {
+      technology '[Component: gRPC endpoint, mTLS]'
+      description 'Internal lookups by customer_id. Each calling service gets only the fields it is allowed to see. Every National ID read is recorded for audit (ADR-0016).'
+    }
+
+    taskEvents = component 'Task Decision Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Reads TaskCompleted for KYC reviews. Drops duplicates by event_id.'
+    }
+
     onboarding = component 'Onboarding Orchestrator' {
       technology '[Component: Java saga, state persisted on the customer shard]'
-      description 'Reserve identity -> eKYC -> sanctions / PEP -> create customer -> confirm identity. Compensates by releasing the reservation.'
+      description 'Reserve identity -> eKYC -> sanctions / PEP -> create customer -> confirm identity. Compensates by releasing the reservation. A case in manual review keeps its reservation.'
     }
 
     identityIndex = component 'Identity Index' {
@@ -52,6 +62,12 @@ model {
 
   // ---- Inside the service ------------------------------------------------
   bank.core.customerSvc.customerApi -> bank.core.customerSvc.onboarding 'Starts / resumes onboarding' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.lookupApi -> bank.core.customerSvc.customerRepository 'Reads the allowed fields, records identity reads' {
+    technology 'in-process'
+  }
+  bank.core.customerSvc.taskEvents -> bank.core.customerSvc.onboarding 'Resumes onboarding with the review decision' {
     technology 'in-process'
   }
   bank.core.customerSvc.customerApi -> bank.core.customerSvc.customerRepository 'Reads / updates profile by customer_id' {
@@ -100,13 +116,13 @@ model {
   bank.core.customerSvc.onboarding -> ekycProvider 'Verifies National ID, OCR and liveness' {
     technology 'HTTPS'
   }
-  bank.core.customerSvc.onboarding -> bank.risk.fraudSvc 'Screens sanctions / PEP lists' {
+  bank.core.customerSvc.onboarding -> bank.risk.fraudSvc.decisionApi 'Screens sanctions / PEP lists' {
     technology 'gRPC'
   }
-  bank.core.customerSvc.onboarding -> bank.supporting.workflowSvc 'Opens manual KYC review task' {
+  bank.core.customerSvc.onboarding -> bank.supporting.workflowSvc.taskApi 'Opens manual KYC review task' {
     technology 'HTTPS / JSON'
   }
-  bank.core.customerSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes CustomerOnboarded, KycStatusChanged (key = customer_id)' {
+  bank.core.customerSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes CustomerOnboarded, KycStatusChanged (key = customer_id); IdentityRead on the restricted audit topic' {
     technology 'Kafka (idempotent producer)'
   }
 }

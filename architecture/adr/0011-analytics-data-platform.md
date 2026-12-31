@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-12
+- Amended by: ADR-0016 (National IDs, STR filing, restricted audit topic) and ADR-0017 (who publishes `BusinessDateClosed`, control totals)
 - Views: `dataIngestion`, `dataServing`, `riskOversight`, `analyticsTier`
 - Option chosen: B, a separate Data & Analytics context (2026-12-13). Still open: the rule 4 exception in decision 5.
 
@@ -27,12 +28,12 @@ service) means other teams cannot simply read that database. The model also had 
    compliance. **This is an exception to rule 4** (no cross-service database access): Regulatory Reporting and the BI
    portal read ClickHouse directly. It needs explicit approval; see the alternatives. Regulatory Reporting keeps its own
    PostgreSQL database for report runs, submissions, sign-off and re-submissions.
-6. **Daily run and Ledger tie-out.** Airflow starts the dbt run when `BusinessDateClosed` (End-of-Day Batch) and
+6. **Daily run and Ledger tie-out.** Airflow starts the dbt run when `BusinessDateClosed` (Ledger, ADR-0017) and
    `GlDayClosed` (GL) have both arrived. A dbt test checks warehouse posting totals per GL account against the GL trial
    balance. On a mismatch it publishes `TieOutFailed`, which blocks report runs and raises a reconciliation break. On
    success it publishes `MartPublished`, and Regulatory Reporting builds the returns for that business date.
-   The GL is fed by the same posting events, so this catches events the warehouse missed, not events lost upstream
-   of both. A stronger control compares against Ledger control totals, for example from the daily seal (ADR-0009).
+   The GL is fed by the same posting events, so on its own this would miss events lost upstream of both. The check
+   therefore also uses the Ledger control totals in `BusinessDateClosed` (ADR-0017).
 7. **Serving.** The BI & MIS Portal (Superset, on-prem) signs staff in through Keycloak. It uses a read-only role on
    pseudonymised marts. An optional data catalog (OpenMetadata) holds owners, PII classification and lineage.
 8. **Security and privacy.**

@@ -1,0 +1,136 @@
+// =====================================================================
+// Level 3: Component views, Risk & compliance.
+// Each shows one service with its direct neighbours as closed containers.
+// =====================================================================
+
+views 'L3 · Components / Risk' {
+
+  view fraudComponents of bank.risk.fraudSvc {
+    title 'Fraud & AML Service: real-time decisions'
+    description '
+      Synchronous scoring and screening before posting. Redis features can be rebuilt; alerts and decisions live in
+      PostgreSQL (ADR-0002).
+    '
+
+    include
+      bank.risk.fraudSvc,
+      bank.risk.fraudSvc.decisionApi,
+      bank.risk.fraudSvc.scoringEngine,
+      bank.risk.fraudSvc.screening,
+      bank.risk.fraudSvc.caseManager,
+      bank.core.customerSvc,
+      bank.core.paymentsSvc,
+      bank.core.cardsSvc,
+      bank.risk.fraudFeatureStore,
+      bank.risk.fraudCaseDb
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.risk.fraudSvc -> bank.core.customerSvc
+
+    autoLayout TopBottom
+  }
+
+  view fraudAmlComponents of bank.risk.fraudSvc {
+    title 'Fraud & AML Service: monitoring, cases and STR filing'
+    description '
+      AML monitoring from events, case work by compliance officers, and direct filing of approved suspicious
+      transaction reports. StrFiled goes only to Audit, on a restricted topic, so nobody else can learn that a customer
+      was reported (ADR-0016).
+    '
+
+    include
+      bank.risk.fraudSvc,
+      bank.risk.fraudSvc.eventConsumer,
+      bank.risk.fraudSvc.amlMonitor,
+      bank.risk.fraudSvc.caseApi,
+      bank.risk.fraudSvc.caseManager,
+      bank.risk.fraudSvc.strFiling,
+      bank.risk.fraudSvc.outboxRelay,
+      bank.platform.eventBus,
+      bank.channels.apiGateway,
+      bank.risk.fraudFeatureStore,
+      bank.risk.fraudGraph,
+      bank.risk.fraudCaseDb,
+      bank.core.customerSvc,
+      cbe
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.core.customerSvc,
+      bank.core.customerSvc -> bank.risk.fraudSvc,
+      bank.core.customerSvc -> bank.platform.eventBus,
+      bank.platform.eventBus -> bank.core.customerSvc
+
+    autoLayout TopBottom
+  }
+
+  view limitsComponents of bank.risk.limitsSvc {
+    title 'Limits Engine'
+    description '
+      Usage is reserved before posting and released if the payment fails. Reserve and release are atomic and
+      idempotent, so parallel payments cannot exceed a limit together. Staff change limits here; a second person
+      approves, and LimitPolicyChanged puts the change in the audit trail.
+    '
+
+    include
+      bank.risk.limitsSvc,
+      bank.risk.limitsSvc.*,
+      bank.core.paymentsSvc,
+      bank.core.cardsSvc,
+      bank.channels.apiGateway,
+      bank.risk.limitsDb,
+      bank.platform.eventBus
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.core.paymentsSvc,
+      bank.channels.apiGateway -> bank.core.cardsSvc,
+      bank.core.paymentsSvc -> bank.platform.eventBus,
+      bank.core.cardsSvc -> bank.platform.eventBus
+
+    autoLayout TopBottom
+  }
+
+  view auditComponents of bank.risk.auditSvc {
+    title 'Audit Trail Service'
+    description '
+      Each record contains the hash of the previous one, so a removed or edited record is detectable. The WORM
+      archive is the record of truth; the search index can be rebuilt from it.
+    '
+
+    include
+      bank.risk.auditSvc,
+      bank.risk.auditSvc.*,
+      bank.channels.apiGateway,
+      bank.platform.eventBus,
+      bank.risk.auditSearch,
+      bank.risk.auditArchive,
+      bank.platform.siem
+
+    autoLayout TopBottom
+  }
+
+  view regReportingComponents of bank.risk.regReportingSvc {
+    title 'Regulatory Reporting Service'
+    description '
+      A report is built only from a mart that passed the Ledger tie-out, and submitted only after a second
+      person signs it off (ADR-0011). National IDs are added only while the approved I-Score file is written (ADR-0016).
+    '
+
+    include
+      bank.risk.regReportingSvc,
+      bank.risk.regReportingSvc.*,
+      bank.channels.apiGateway,
+      bank.platform.eventBus,
+      bank.risk.regReportingDb,
+      bank.data.analyticsWarehouse,
+      bank.core.customerSvc,
+      cbe,
+      iscore
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.core.customerSvc,
+      bank.core.customerSvc -> bank.platform.eventBus,
+      bank.platform.eventBus -> bank.core.customerSvc
+
+    autoLayout TopBottom
+  }
+}

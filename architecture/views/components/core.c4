@@ -1,0 +1,407 @@
+// =====================================================================
+// Level 3: Component views, Core banking.
+// Each shows one service with its direct neighbours as closed containers.
+// =====================================================================
+
+views 'L3 · Components / Core' {
+
+  view ledgerComponents of bank.core.ledgerSvc {
+    title 'Ledger Service: posting path'
+    description '
+      Journal, customer balance snapshot, idempotency record and outbox row commit in one ACID transaction.
+      Internal accounts (settlement, fees, suspense) get journal legs here but no locked balance update (ADR-0015).
+      Nothing updates or deletes a posting; corrections are reversing entries.
+    '
+
+    include
+      bank.core.ledgerSvc,
+      bank.core.ledgerSvc.postingApi,
+      bank.core.ledgerSvc.idempotencyGuard,
+      bank.core.ledgerSvc.postingEngine,
+      bank.core.ledgerSvc.balanceProjector,
+      bank.core.ledgerSvc.businessDate,
+      bank.core.ledgerDb,
+      bank.core.paymentsSvc,
+      bank.core.cardsSvc,
+      bank.core.lendingSvc,
+      bank.supporting.eodBatch
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.supporting.eodBatch -> bank.core.lendingSvc
+
+    autoLayout TopBottom
+  }
+
+  view ledgerSupportComponents of bank.core.ledgerSvc {
+    title 'Ledger Service: queries, roll-up, sealing and events'
+    description '
+      Work that runs beside the posting path and never locks it: balance queries, the roll-up of internal account
+      balances (ADR-0015), hash-chain seals (ADR-0009) and the outbox relay.
+    '
+
+    include
+      bank.core.ledgerSvc,
+      bank.core.ledgerSvc.queryApi,
+      bank.core.ledgerSvc.internalRollup,
+      bank.core.ledgerSvc.integritySealer,
+      bank.core.ledgerSvc.outboxRelay,
+      bank.core.ledgerDb,
+      bank.core.accountsSvc,
+      bank.supporting.documentSvc,
+      bank.supporting.eodBatch,
+      bank.platform.eventBus,
+      bank.platform.hsm,
+      bank.platform.siem
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.accountsSvc -> bank.platform.eventBus,
+      bank.platform.eventBus -> bank.core.accountsSvc,
+      bank.supporting.eodBatch -> bank.core.accountsSvc,
+      bank.supporting.eodBatch -> bank.supporting.documentSvc
+
+    autoLayout TopBottom
+  }
+
+  view paymentsComponents of bank.core.paymentsSvc {
+    title 'Payments Service: acceptance and checks'
+    description '
+      The Idempotency-Key is checked before any side effect. The saga then verifies the device signature (ADR-0008)
+      before it reserves limits and scores fraud. Both clients fail closed: no answer means no payment.
+    '
+
+    include
+      bank.core.paymentsSvc,
+      bank.core.paymentsSvc.paymentApi,
+      bank.core.paymentsSvc.idempotencyGuard,
+      bank.core.paymentsSvc.paymentSaga,
+      bank.core.paymentsSvc.signatureVerifier,
+      bank.core.paymentsSvc.riskClient,
+      bank.core.paymentsDb,
+      bank.channels.apiGateway,
+      bank.channels.iam,
+      bank.core.accountsSvc,
+      bank.risk.limitsSvc,
+      bank.risk.fraudSvc
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.channels.iam,
+      bank.channels.apiGateway -> bank.core.accountsSvc,
+      bank.channels.apiGateway -> bank.risk.limitsSvc,
+      bank.channels.apiGateway -> bank.risk.fraudSvc
+
+    autoLayout TopBottom
+  }
+
+  view paymentsExecutionComponents of bank.core.paymentsSvc {
+    title 'Payments Service: execution and settlement'
+    description '
+      After the checks, the saga holds funds on the Ledger, sends the payment and settles or compensates. Saga state is
+      persisted. Switches are reached only through the Payment Switch Adapter (ACL). Ledger keys and switch message
+      IDs derive from the Idempotency-Key, so a retry after failover cannot pay twice (ADR-0004).
+    '
+
+    include
+      bank.core.paymentsSvc,
+      bank.core.paymentsSvc.paymentSaga,
+      bank.core.paymentsSvc.schemeRouter,
+      bank.core.paymentsSvc.inboundHandler,
+      bank.core.paymentsSvc.outboxRelay,
+      bank.core.paymentsDb,
+      bank.core.ledgerSvc,
+      bank.platform.paymentSwitchAcl,
+      bank.platform.eventBus
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.ledgerSvc -> bank.platform.eventBus
+
+    autoLayout TopBottom
+  }
+
+  view customerComponents of bank.core.customerSvc {
+    title 'Customer & KYC Service: onboarding'
+    description '
+      Reserve the identity, run eKYC and screening, create the customer, confirm the identity (ADR-0005). A case sent to
+      manual review waits for TaskCompleted and keeps its reservation.
+    '
+
+    include
+      bank.core.customerSvc,
+      bank.core.customerSvc.customerApi,
+      bank.core.customerSvc.onboarding,
+      bank.core.customerSvc.taskEvents,
+      bank.core.customerSvc.identityIndex,
+      bank.core.customerSvc.kycDocuments,
+      bank.core.customerSvc.customerRepository,
+      bank.core.customerDirectoryDb,
+      bank.core.kycDocStore,
+      bank.platform.hsm,
+      bank.platform.eventBus,
+      bank.channels.apiGateway,
+      ekycProvider,
+      bank.risk.fraudSvc,
+      bank.supporting.workflowSvc
+
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.risk.fraudSvc,
+      bank.channels.apiGateway -> bank.supporting.workflowSvc,
+      bank.risk.fraudSvc -> bank.platform.eventBus,
+      bank.risk.fraudSvc -> bank.core.customerSvc,
+      bank.platform.eventBus -> bank.risk.fraudSvc
+
+    autoLayout TopBottom
+  }
+
+  view customerDataComponents of bank.core.customerSvc {
+    title 'Customer & KYC Service: data access, lookups and sharding'
+    description '
+      Shard routing happens inside the service: customer_id -> bucket (murmur3 mod 256) -> shard. Every transaction
+      touches exactly one shard (ADR-0005). Other services read customer data only through the Lookup API, which
+      returns the fields each caller is allowed to see and records every National ID read (ADR-0016).
+    '
+
+    include
+      bank.core.customerSvc,
+      bank.core.customerSvc.lookupApi,
+      bank.core.customerSvc.customerRepository,
+      bank.core.customerSvc.shardRouter,
+      bank.core.customerSvc.outboxRelay,
+      bank.core.customerDb,
+      bank.core.customerDirectoryDb,
+      bank.platform.eventBus,
+      bank.supporting.notificationSvc,
+      bank.supporting.documentSvc,
+      bank.core.lendingSvc,
+      bank.risk.regReportingSvc,
+      bank.risk.fraudSvc
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.platform.eventBus -> *,
+      bank.core.lendingSvc -> bank.platform.eventBus,
+      bank.core.lendingSvc -> bank.supporting.documentSvc,
+      bank.risk.fraudSvc -> bank.platform.eventBus,
+      bank.core.customerSvc -> bank.risk.fraudSvc
+
+    autoLayout TopBottom
+  }
+
+  view productComponents of bank.core.productSvc {
+    title 'Product Catalog Service'
+    description '
+      Published product versions are immutable and effective-dated, so an old contract can always be priced
+      with the terms it was sold under. The author of a version cannot approve it.
+    '
+
+    include
+      bank.core.productSvc,
+      bank.core.productSvc.*,
+      bank.core.productDb,
+      bank.channels.apiGateway,
+      bank.platform.eventBus,
+      bank.core.accountsSvc,
+      bank.core.lendingSvc,
+      bank.supporting.eodBatch
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.core.accountsSvc,
+      bank.channels.apiGateway -> bank.core.lendingSvc,
+      bank.supporting.eodBatch -> bank.core.accountsSvc,
+      bank.supporting.eodBatch -> bank.core.lendingSvc,
+      bank.platform.eventBus -> bank.core.accountsSvc,
+      bank.platform.eventBus -> bank.core.lendingSvc,
+      bank.core.accountsSvc -> bank.platform.eventBus,
+      bank.core.lendingSvc -> bank.platform.eventBus
+
+    autoLayout TopBottom
+  }
+
+  view accountsComponents of bank.core.accountsSvc {
+    title 'Accounts Service: queries and validation'
+    description '
+      Owns account state, never balances: those are read from the Ledger. During coexistence, accounts that
+      have not migrated are read through the Legacy Core Adapter.
+    '
+
+    include
+      bank.core.accountsSvc,
+      bank.core.accountsSvc.accountApi,
+      bank.core.accountsSvc.validationApi,
+      bank.core.accountsSvc.servicingApi,
+      bank.core.accountsSvc.coexistenceRouter,
+      bank.core.accountsSvc.ledgerClient,
+      bank.core.accountsSvc.repository,
+      bank.channels.apiGateway,
+      bank.core.paymentsSvc,
+      bank.supporting.eodBatch,
+      bank.core.accountsDb,
+      bank.core.ledgerSvc,
+      bank.platform.legacyCoreAcl
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.paymentsSvc -> bank.core.ledgerSvc,
+      bank.supporting.eodBatch -> bank.core.ledgerSvc,
+      bank.channels.apiGateway -> bank.core.paymentsSvc
+
+    autoLayout TopBottom
+  }
+
+  view accountsLifecycleComponents of bank.core.accountsSvc {
+    title 'Accounts Service: opening and lifecycle'
+    description '
+      CustomerOnboarded starts account opening. Opening is idempotent, uses the current product terms and also opens the
+      matching ledger account.
+    '
+
+    include
+      bank.core.accountsSvc,
+      bank.core.accountsSvc.customerEvents,
+      bank.core.accountsSvc.lifecycle,
+      bank.core.accountsSvc.ledgerClient,
+      bank.core.accountsSvc.repository,
+      bank.core.accountsSvc.outboxRelay,
+      bank.core.accountsDb,
+      bank.core.productSvc,
+      bank.core.ledgerSvc,
+      bank.platform.eventBus
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.core.productSvc -> bank.platform.eventBus,
+      bank.core.ledgerSvc -> bank.platform.eventBus
+
+    autoLayout TopBottom
+  }
+
+  view cardsComponents of bank.core.cardsSvc {
+    title 'Cards Service: authorization and clearing'
+    description '
+      The Card Switch Adapter checks PIN, CVV and ARQC inside the CDE and sends a token with the results (ADR-0014).
+      Cards then checks status, limits and fraud before a ledger hold is placed. The risk client fails closed.
+    '
+
+    include
+      bank.core.cardsSvc,
+      bank.core.cardsSvc.switchApi,
+      bank.core.cardsSvc.idempotencyGuard,
+      bank.core.cardsSvc.authorizationEngine,
+      bank.core.cardsSvc.riskClient,
+      bank.core.cardsSvc.clearing,
+      bank.core.cardsSvc.ledgerClient,
+      bank.platform.cardSwitchAcl,
+      bank.core.cardsDb,
+      bank.core.cardsCache,
+      bank.risk.fraudSvc,
+      bank.risk.limitsSvc,
+      bank.core.ledgerSvc
+
+    autoLayout TopBottom
+  }
+
+  view cardsIssuingComponents of bank.core.cardsSvc {
+    title 'Cards Service: issuing and events'
+    description '
+      Issues, activates, blocks and replaces cards. The vault generates the PAN and returns only a token, so no clear PAN
+      reaches this service (ADR-0014).
+    '
+
+    include
+      bank.core.cardsSvc,
+      bank.core.cardsSvc.cardApi,
+      bank.core.cardsSvc.issuing,
+      bank.core.cardsSvc.outboxRelay,
+      bank.channels.apiGateway,
+      bank.core.cardVault,
+      bank.core.cardsDb,
+      bank.platform.eventBus
+
+    autoLayout TopBottom
+  }
+
+  view cardVaultComponents of bank.core.cardVault {
+    title 'Card Tokenization Vault'
+    description '
+      Runs in the PCI cardholder data environment. Card numbers are generated here (ADR-0014). Other services hold
+      only tokens, and only approved callers can turn a token back into a PAN (ADR-0007).
+    '
+
+    include
+      bank.core.cardVault,
+      bank.core.cardVault.*,
+      bank.core.cardsSvc,
+      bank.platform.cardSwitchAcl,
+      bank.core.cardVaultDb,
+      bank.platform.hsm,
+      cardBureau
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.platform.cardSwitchAcl -> bank.core.cardsSvc,
+      bank.platform.cardSwitchAcl -> bank.platform.hsm
+
+    autoLayout TopBottom
+  }
+
+  view lendingComponents of bank.core.lendingSvc {
+    title 'Lending Service: origination'
+    description '
+      Application, credit decision, approval, contract. The National ID for the I-Score inquiry comes from the Customer
+      Lookup API (ADR-0016). An application waiting for approval resumes on TaskCompleted.
+    '
+
+    include
+      bank.core.lendingSvc,
+      bank.core.lendingSvc.loanApi,
+      bank.core.lendingSvc.idempotencyGuard,
+      bank.core.lendingSvc.origination,
+      bank.core.lendingSvc.creditDecision,
+      bank.core.lendingSvc.taskEvents,
+      bank.core.lendingSvc.repository,
+      bank.core.lendingDb,
+      bank.channels.apiGateway,
+      bank.core.productSvc,
+      bank.core.customerSvc,
+      iscore,
+      bank.supporting.workflowSvc,
+      bank.supporting.documentSvc,
+      bank.platform.eventBus
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.channels.apiGateway -> bank.supporting.workflowSvc,
+      bank.channels.apiGateway -> bank.supporting.documentSvc,
+      bank.channels.apiGateway -> bank.core.customerSvc,
+      bank.channels.apiGateway -> bank.core.productSvc,
+      bank.core.productSvc -> bank.platform.eventBus,
+      bank.core.customerSvc -> bank.platform.eventBus,
+      bank.core.customerSvc -> bank.supporting.workflowSvc,
+      bank.platform.eventBus -> bank.core.customerSvc,
+      bank.supporting.documentSvc -> bank.core.customerSvc
+
+    autoLayout TopBottom
+  }
+
+  view lendingServicingComponents of bank.core.lendingSvc {
+    title 'Lending Service: servicing'
+    description '
+      Servicing owns every money movement after the contract is signed. All postings go to the Ledger with an
+      idempotency key; end-of-day runs post to the date being closed (ADR-0017).
+    '
+
+    include
+      bank.core.lendingSvc,
+      bank.core.lendingSvc.servicingApi,
+      bank.core.lendingSvc.idempotencyGuard,
+      bank.core.lendingSvc.origination,
+      bank.core.lendingSvc.servicing,
+      bank.core.lendingSvc.repository,
+      bank.core.lendingSvc.outboxRelay,
+      bank.core.lendingDb,
+      bank.supporting.eodBatch,
+      bank.core.ledgerSvc,
+      bank.platform.eventBus
+    // Hide neighbour-to-neighbour edges that belong to other views
+    exclude
+      bank.platform.eventBus -> bank.core.lendingSvc,
+      bank.supporting.eodBatch -> bank.core.ledgerSvc,
+      bank.core.ledgerSvc -> bank.platform.eventBus
+
+    autoLayout TopBottom
+  }
+}

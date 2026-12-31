@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-10
-- Views: `securityIntegrity`, `ledgerComponents`
+- Views: `securityIntegrity`, `ledgerSupportComponents`
 
 ## Context
 Rule 1 says only the Ledger changes money, and the journal is append-only. That is enforced by the application and by

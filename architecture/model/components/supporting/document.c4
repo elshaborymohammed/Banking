@@ -1,0 +1,68 @@
+// =====================================================================
+// Document Service: components (C4 Level 3)
+// Generates customer documents and keeps them for their retention
+// period. A document is never overwritten; a correction is a new
+// version.
+// =====================================================================
+
+model {
+
+  extend bank.supporting.documentSvc {
+
+    documentApi = component 'Document API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Requests, status and download of documents. A repeated request returns the same document.'
+    }
+
+    generator = component 'Document Generator' {
+      technology '[Component: Java, PDF engine]'
+      description 'Builds statements, contracts and advices from versioned Arabic / English templates.'
+    }
+
+    signatureHandoff = component 'E-signature Hand-off' {
+      technology '[Component: Java]'
+      description 'Prepares contracts for signing and stores the signed version.'
+    }
+
+    retention = component 'Retention Manager' {
+      technology '[Component: Java, scheduled]'
+      description 'Sets the retention date by document type and deletes expired documents, except those under legal hold.'
+    }
+
+    storage = component 'Document Storage Adapter' {
+      technology '[Component: Java, S3 client]'
+      description 'Stores and reads documents with their metadata and content hash.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.supporting.documentSvc.documentApi -> bank.supporting.documentSvc.generator 'Requests document' {
+    technology 'in-process'
+  }
+  bank.supporting.documentSvc.documentApi -> bank.supporting.documentSvc.storage 'Reads document' {
+    technology 'in-process'
+  }
+  bank.supporting.documentSvc.generator -> bank.supporting.documentSvc.signatureHandoff 'Passes contracts to sign' {
+    technology 'in-process'
+  }
+  bank.supporting.documentSvc.generator -> bank.supporting.documentSvc.storage 'Stores document' {
+    technology 'in-process'
+  }
+  bank.supporting.documentSvc.signatureHandoff -> bank.supporting.documentSvc.storage 'Stores signed version' {
+    technology 'in-process'
+  }
+  bank.supporting.documentSvc.retention -> bank.supporting.documentSvc.storage 'Finds and deletes expired documents' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.supporting.documentSvc.generator -> bank.core.ledgerSvc.queryApi 'Reads statement lines and balances' {
+    technology 'gRPC'
+  }
+  bank.supporting.documentSvc.generator -> bank.core.customerSvc.lookupApi 'Gets name, address and language' {
+    technology 'gRPC, mTLS'
+  }
+  bank.supporting.documentSvc.storage -> bank.supporting.documentStore 'Stores generated documents' {
+    technology 'S3 API'
+  }
+}

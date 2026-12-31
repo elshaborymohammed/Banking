@@ -1,0 +1,102 @@
+// =====================================================================
+// Payment Switch Adapter (ACL): components (C4 Level 3)
+// One adapter per network, so a change in one format does not affect
+// the others or the Payments Service (rule 7). SWIFT is reached only
+// through the SWIFT secure zone.
+// =====================================================================
+
+model {
+
+  extend bank.platform.paymentSwitchAcl {
+
+    commandApi = component 'Payment Command API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Accepts payment commands in the bank\'s own model and passes each to the right network adapter.'
+    }
+
+    instapayAdapter = component 'InstaPay Adapter' {
+      technology '[Component: Java, ISO 20022 pacs / camt]'
+      description 'Instant payments on the IPN. On a timeout it asks for the status; it never sends the payment again.'
+    }
+
+    achAdapter = component 'ACH Adapter' {
+      technology '[Component: Java, ISO 20022 files]'
+      description 'Builds and reads EG-ACH batches by settlement window.'
+    }
+
+    rtgsAdapter = component 'RTGS Adapter' {
+      technology '[Component: Java, ISO 20022]'
+      description 'High-value payments within RTGS operating hours.'
+    }
+
+    swiftAdapter = component 'SWIFT Adapter' {
+      technology '[Component: Java, SWIFT MT / MX]'
+      description 'Builds cross-border messages and hands them to the secure zone.'
+    }
+
+    inboundTranslator = component 'Inbound Translator' {
+      technology '[Component: Java]'
+      description 'Turns network messages and status codes into the bank\'s own model. Drops repeated message IDs.'
+    }
+
+    settlementForwarder = component 'Settlement Report Forwarder' {
+      technology '[Component: Java, SFTP]'
+      description 'Passes the networks\' settlement reports to reconciliation.'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.platform.paymentSwitchAcl.commandApi -> bank.platform.paymentSwitchAcl.instapayAdapter 'Passes instant payments' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.commandApi -> bank.platform.paymentSwitchAcl.achAdapter 'Passes ACH payments' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.commandApi -> bank.platform.paymentSwitchAcl.rtgsAdapter 'Passes high-value payments' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.commandApi -> bank.platform.paymentSwitchAcl.swiftAdapter 'Passes cross-border payments' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.instapayAdapter -> bank.platform.paymentSwitchAcl.inboundTranslator 'Passes credits and status' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.achAdapter -> bank.platform.paymentSwitchAcl.inboundTranslator 'Passes credits and returns' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.rtgsAdapter -> bank.platform.paymentSwitchAcl.inboundTranslator 'Passes credits and status' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.swiftAdapter -> bank.platform.paymentSwitchAcl.inboundTranslator 'Passes credits and status' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.instapayAdapter -> bank.platform.paymentSwitchAcl.settlementForwarder 'Passes settlement report' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.achAdapter -> bank.platform.paymentSwitchAcl.settlementForwarder 'Passes settlement report' {
+    technology 'in-process'
+  }
+  bank.platform.paymentSwitchAcl.rtgsAdapter -> bank.platform.paymentSwitchAcl.settlementForwarder 'Passes settlement report' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.platform.paymentSwitchAcl.inboundTranslator -> bank.core.paymentsSvc.inboundHandler 'Delivers inbound credits and status updates' {
+    technology 'gRPC'
+  }
+  bank.platform.paymentSwitchAcl.instapayAdapter -> paymentNetworks.instapay 'Sends / receives instant payments' {
+    technology 'ISO 20022 over MQ / HTTPS'
+  }
+  bank.platform.paymentSwitchAcl.achAdapter -> paymentNetworks.ach 'Submits / receives ACH batches' {
+    technology 'ISO 20022 files, SFTP'
+  }
+  bank.platform.paymentSwitchAcl.rtgsAdapter -> paymentNetworks.rtgs 'Sends high-value payments' {
+    technology 'ISO 20022'
+  }
+  bank.platform.paymentSwitchAcl.swiftAdapter -> bank.platform.swiftGateway 'Hands over cross-border messages' {
+    technology 'MQ / file transfer, mTLS'
+  }
+  bank.platform.paymentSwitchAcl.settlementForwarder -> bank.supporting.reconSvc.fileIntake 'Delivers settlement reports' {
+    technology 'SFTP drop / gRPC'
+  }
+}

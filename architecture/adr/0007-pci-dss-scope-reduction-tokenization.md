@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-10
+- Amended by: ADR-0014 (card numbers are generated, and PIN, CVV and ARQC checked, inside the CDE)
 - Views: `securityCde`, `coreCardsLending`, `securityZones`
 
 ## Context

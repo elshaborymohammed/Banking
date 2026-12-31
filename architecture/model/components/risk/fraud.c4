@@ -1,0 +1,114 @@
+// =====================================================================
+// Fraud & AML Service: components (C4 Level 3)
+// Two paths: synchronous scoring and screening before posting, and AML
+// monitoring from events afterwards. Redis features can be rebuilt;
+// cases live in PostgreSQL (ADR-0002). Approved suspicious transaction
+// reports are filed from here, not from the warehouse (ADR-0016).
+// =====================================================================
+
+model {
+
+  extend bank.risk.fraudSvc {
+
+    decisionApi = component 'Scoring & Screening API' {
+      technology '[Component: gRPC endpoint]'
+      description 'Synchronous decisions for payments, card authorizations and onboarding.'
+    }
+
+    caseApi = component 'Case Management API' {
+      technology '[Component: Spring MVC REST controller]'
+      description 'Alerts and cases for compliance officers.'
+    }
+
+    scoringEngine = component 'Scoring Engine' {
+      technology '[Component: Java rules engine + ML model]'
+      description 'Combines rules, velocity features and a model score into allow, challenge or deny.'
+    }
+
+    screening = component 'Sanctions & PEP Screening' {
+      technology '[Component: Java, fuzzy name matching]'
+      description 'Matches names, including Arabic / English transliteration, against sanctions and PEP lists.'
+    }
+
+    eventConsumer = component 'Activity Event Consumer' {
+      technology '[Component: Java, Kafka consumer]'
+      description 'Reads postings, payments, logins and device changes. Drops duplicates by event_id.'
+    }
+
+    amlMonitor = component 'AML Transaction Monitor' {
+      technology '[Component: Java rules]'
+      description 'Looks for patterns such as structuring and mule accounts over days or weeks.'
+    }
+
+    caseManager = component 'Case Manager' {
+      technology '[Component: Java state machine]'
+      description 'Alert -> case -> decision -> STR. A second officer approves an STR before it is filed. AML alerts and STR approvals stay in the case database; only fraud alerts are published. Writes the outbox row in the same transaction.'
+    }
+
+    strFiling = component 'STR Filing Adapter' {
+      technology '[Component: Java, secure file / portal client]'
+      description 'Adds the identity of the reported person, files the approved STR with the EMLCU and stores the acknowledgement. Does not wait for end of day.'
+    }
+
+    outboxRelay = component 'Outbox Relay' {
+      technology '[Component: Java polling publisher]'
+      description 'Publishes committed outbox rows to Kafka in order; marks rows sent (ADR-0003).'
+    }
+  }
+
+  // ---- Inside the service ------------------------------------------------
+  bank.risk.fraudSvc.decisionApi -> bank.risk.fraudSvc.scoringEngine 'Requests score' {
+    technology 'in-process'
+  }
+  bank.risk.fraudSvc.decisionApi -> bank.risk.fraudSvc.screening 'Requests name screening' {
+    technology 'in-process'
+  }
+  bank.risk.fraudSvc.caseApi -> bank.risk.fraudSvc.caseManager 'Reads and decides cases' {
+    technology 'in-process'
+  }
+  bank.risk.fraudSvc.eventConsumer -> bank.risk.fraudSvc.amlMonitor 'Passes activity' {
+    technology 'in-process'
+  }
+  bank.risk.fraudSvc.scoringEngine -> bank.risk.fraudSvc.caseManager 'Raises fraud alert' {
+    technology 'in-process'
+  }
+  bank.risk.fraudSvc.screening -> bank.risk.fraudSvc.caseManager 'Records screening hit' {
+    technology 'in-process'
+  }
+  bank.risk.fraudSvc.amlMonitor -> bank.risk.fraudSvc.caseManager 'Raises AML alert' {
+    technology 'in-process'
+  }
+
+  bank.risk.fraudSvc.caseManager -> bank.risk.fraudSvc.strFiling 'Passes approved STR' {
+    technology 'in-process'
+  }
+
+  // ---- Data stores, other services and external systems --------------------
+  bank.risk.fraudSvc.strFiling -> bank.core.customerSvc.lookupApi 'Gets the identity of the reported person' {
+    technology 'gRPC, mTLS'
+  }
+  bank.risk.fraudSvc.strFiling -> cbe 'Files suspicious transaction reports (EMLCU)' {
+    technology 'EMLCU reporting channel (to confirm)'
+  }
+  bank.risk.fraudSvc.strFiling -> bank.risk.fraudCaseDb 'Stores filing and acknowledgement' {
+    technology 'JDBC'
+  }
+  bank.risk.fraudSvc.scoringEngine -> bank.risk.fraudFeatureStore 'Reads / updates features' {
+    technology 'RESP'
+  }
+  bank.risk.fraudSvc.amlMonitor -> bank.risk.fraudGraph 'Queries relationship networks' {
+    technology 'Bolt'
+  }
+  bank.risk.fraudSvc.caseManager -> bank.risk.fraudCaseDb 'Stores alerts, cases and decisions' {
+    technology 'JDBC'
+  }
+  bank.risk.fraudSvc.outboxRelay -[async]-> bank.platform.eventBus 'Publishes FraudAlertRaised (fraud only, never AML); StrFiled on the restricted audit topic' {
+    technology 'Kafka (outbox)'
+  }
+  bank.risk.fraudSvc.eventConsumer -> bank.risk.fraudFeatureStore 'Updates velocity counters' {
+    technology 'RESP'
+  }
+  bank.risk.fraudSvc.outboxRelay -> bank.risk.fraudCaseDb 'Reads unsent outbox rows' {
+    technology 'JDBC'
+  }
+}
